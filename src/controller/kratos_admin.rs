@@ -209,7 +209,7 @@ impl KratosAdmin {
             .json(&body)
             .send_traced()
             .await
-            .map_err(|e| IdentityError::Other(anyhow!("createIdentity: {e}")))?;
+            .map_err(|e| IdentityError::Other(anyhow!("createIdentity: {}", e.without_url())))?;
         identity_answer(resp, "createIdentity").await
     }
 
@@ -227,7 +227,7 @@ impl KratosAdmin {
             .header(reqwest::header::ACCEPT, "application/json")
             .send_traced()
             .await
-            .map_err(|e| IdentityError::Other(anyhow!("listIdentities: {e}")))?;
+            .map_err(|e| IdentityError::Other(anyhow!("listIdentities: {}", e.without_url())))?;
         list_answer(resp, "listIdentities").await
     }
 
@@ -249,7 +249,7 @@ impl KratosAdmin {
                 .header(reqwest::header::ACCEPT, "application/json")
                 .send_traced()
                 .await
-                .map_err(|e| IdentityError::Other(anyhow!("listIdentities: {e}")))?;
+                .map_err(|e| IdentityError::Other(anyhow!("listIdentities: {}", e.without_url())))?;
             out.extend(list_answer(resp, "listIdentities").await?);
         }
         Ok(out)
@@ -279,7 +279,7 @@ impl KratosAdmin {
             .json(&traits_patch(&traits))
             .send_traced()
             .await
-            .map_err(|e| IdentityError::Other(anyhow!("patchIdentity: {e}")))?;
+            .map_err(|e| IdentityError::Other(anyhow!("patchIdentity: {}", e.without_url())))?;
         identity_answer(resp, "patchIdentity").await
     }
 
@@ -293,7 +293,7 @@ impl KratosAdmin {
             .delete(format!("{}/{}", self.identities_url(), urlenc(id)))
             .send_traced()
             .await
-            .map_err(|e| IdentityError::Other(anyhow!("deleteIdentity: {e}")))?;
+            .map_err(|e| IdentityError::Other(anyhow!("deleteIdentity: {}", e.without_url())))?;
         match resp.status().as_u16() {
             204 | 200 => Ok(true),
             404 => Ok(false),
@@ -376,7 +376,7 @@ async fn identity_answer(resp: reqwest::Response, op: &str) -> Result<Identity, 
     if !resp.status().is_success() {
         return Err(write_error(resp, op).await);
     }
-    let body: Value = resp.json().await.map_err(|e| IdentityError::Other(anyhow!("{op}: decode: {e}")))?;
+    let body: Value = resp.json().await.map_err(|e| IdentityError::Other(anyhow!("{op}: decode: {}", e.without_url())))?;
     Identity::from_json(&body).ok_or_else(|| IdentityError::Other(anyhow!("{op}: no identity in the answer")))
 }
 
@@ -384,7 +384,7 @@ async fn list_answer(resp: reqwest::Response, op: &str) -> Result<Vec<Identity>,
     if !resp.status().is_success() {
         return Err(write_error(resp, op).await);
     }
-    let body: Value = resp.json().await.map_err(|e| IdentityError::Other(anyhow!("{op}: decode: {e}")))?;
+    let body: Value = resp.json().await.map_err(|e| IdentityError::Other(anyhow!("{op}: decode: {}", e.without_url())))?;
     Ok(body.as_array().map(|a| a.iter().filter_map(Identity::from_json).collect()).unwrap_or_default())
 }
 
@@ -534,6 +534,19 @@ mod tests {
         assert!(k.delete_identity("x").await.unwrap());
         assert!(rx.recv().await.unwrap().starts_with("DELETE /admin/identities/x HTTP/1.1"));
         assert!(!k.delete_identity("x").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_never_carries_the_number_in_its_url() {
+        // Nothing listens on this port: reqwest's error would name the URL, query and all.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let k = KratosAdmin::new(format!("http://{addr}"), reqwest::Client::new());
+        let e = k.find_by_identifier("+442079460123").await.unwrap_err();
+        let shown = format!("{e} {e:?}");
+        assert!(matches!(e, IdentityError::Other(_)));
+        assert!(!shown.contains("2079460123") && !shown.contains("credentials_identifier"), "{shown}");
     }
 
     #[tokio::test]

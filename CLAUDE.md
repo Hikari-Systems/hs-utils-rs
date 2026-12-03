@@ -64,6 +64,16 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
+### v0.44.1 — Kratos admin errors never carry the request URL
+
+**Drop-in from v0.44.0:** bump the tag; nothing to change. A request that failed to send, or whose answer
+couldn't be decoded, gave `IdentityError::Other` reqwest's error text, which names the URL; for
+`find_by_identifier` the URL's query is the identifier (a phone number or an email). Those errors now use
+`reqwest::Error::without_url()`.
+
+Not shown by the compiler:
+- `IdentityError::Other`'s text no longer includes the URL (it still names the operation and the cause).
+
 ### v0.44.0 — Kratos admin: create, find by identifier, batch read, patch traits, delete
 
 **Drop-in from v0.43.0:** bump the tag; nothing to change. `controller::kratos_admin::KratosAdmin` gains
