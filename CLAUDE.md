@@ -64,6 +64,28 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
+### v0.44.0 — Kratos admin: create, find by identifier, batch read, patch traits, delete
+
+**Drop-in from v0.43.0:** bump the tag; nothing to change. `controller::kratos_admin::KratosAdmin` gains
+(for a service that keeps people's contact details in Kratos, Rally RAL-228):
+- `create_identity(schema_id, traits) -> Result<Identity, IdentityError>` (state `active`).
+- `find_by_identifier(identifier)`: `GET /admin/identities?credentials_identifier=`. Kratos matches exactly:
+  an SMS identifier must be given as E.164 (`+44…`), the form the schema stores.
+- `get_identities(&[ids])`: batches of `IDS_PER_REQUEST` (100); missing ids are left out; Kratos's order.
+- `patch_traits(id, &Map)`: a JSON Patch per trait, `add` for a value and `remove` for `null`. It reads the
+  identity first and drops a `null` for a trait it hasn't, because Kratos refuses the whole patch for that.
+  A credential identifier follows its trait.
+- `delete_identity(id) -> Result<bool, _>`: `false` when there was none.
+- New types `Identity { id, schema_id, state, traits }` and `IdentityError { Conflict (409), Invalid(Vec<pointer>)
+  (400), NotFound (404), Other }`.
+
+Not shown by the compiler:
+- **No error carries Kratos's message text.** Kratos's 400 quotes the refused value (a phone, an email);
+  `Invalid` keeps only the JSON pointers (`/traits/phone`), so logging the error is safe.
+- `patch_traits` makes two requests (a GET, then the PATCH), so two `http.client` spans.
+- Kratos validates a phone that is an SMS identifier with libphonenumber, whatever the schema's `format` says: Ofcom's
+  drama mobile range `+44 7700 900xxx` is refused (`+44 20 7946 0xxx` is accepted).
+
 ### v0.43.0 — outbound response body size on the client span and a metric
 
 **Drop-in from v0.42.0:** bump the tag; nothing to change. Every `send` / `send_traced*` / `send_with` call

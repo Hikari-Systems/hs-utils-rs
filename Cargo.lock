@@ -1462,7 +1462,7 @@ dependencies = [
 
 [[package]]
 name = "hs-utils"
-version = "0.43.0"
+version = "0.44.0"
 dependencies = [
  "actix-http",
  "actix-service",
