@@ -35,7 +35,7 @@ src/
   lock.rs          — LockManager / LockGuard: named locks (Postgres advisory, or in-process)
   genai.rs         — GenAiCall (span + log line per GenAI call: tokens, cost, TTFT, throughput,
                      model, provider, task); the metrics layer turns it into gen_ai.client.* metrics
-  telemetry.rs     — always on: client_span / record_outcome / record_error, query redaction, and the
+  telemetry.rs     — always on: client_span / record_outcome / record_error / record_failure, query redaction, and the
                      metrics facade (count, up_down, register_gauges) the feature-gated modules call
   http_client.rs   — send() / SendTraced / TraceOptions: reqwest 0.12 in a client span (a level, a
                      recorded path), + traceparent with `otel`
@@ -619,7 +619,11 @@ The bounds require `actix-service` and `actix-http` as direct dependencies becau
   any level, so they are still counted. `otel::test_export::install` builds the same stack in memory for tests.
 - **Anything else** (redis, SMTP, a queue): `telemetry::client_span(system, operation, peer)`, then
   `.instrument(span.clone())` on the future and `record_outcome` / `record_error` on the result. Inside this crate,
-  `telemetry::traced(span, fut)` does both for a `Result` future without attaching the error text.
+  `telemetry::traced(span, fut)` does both for a `Result` future without attaching the error text. When the far end
+  answered with a code (an AWS SDK error, an SMTP reply), `record_failure(span, CallFailure { error_type, status,
+  message })` puts `error.type`, `http.response.status_code` and the status message on the client span itself, so the
+  trace alone says why. An error that is the call's other answer (a conditional PUT's 412) is `record_outcome(span,
+  "exists")`, not a failure.
 - **Name the operation, never the data.** `system` and `operation` are the span name and metric labels; a key, a
   recipient, an id or SQL there leaks it to the trace store and makes one series per value. `client.target` takes a
   name from code (a lock or channel name), and only as a span attribute.

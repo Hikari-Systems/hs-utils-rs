@@ -140,6 +140,10 @@ const DB_SYSTEMS: &[&str] = &["redis", "postgresql"];
 /// * `client.outcome` — `ok`, `error`, or a domain answer such as `busy`. It is
 ///   a metric label, so keep it to a handful of values. [`record_outcome`]
 ///   sets it.
+///
+/// A failed call's detail goes on with [`record_failure`]: `error.type`,
+/// `http.response.status_code` and the status message (`otel.status_message`).
+/// Span attributes only; none of them is a metric label.
 pub fn client_span(system: &str, operation: &str, peer: &str) -> tracing::Span {
     client_span_at(tracing::Level::INFO, system, operation, peer)
 }
@@ -169,6 +173,7 @@ pub fn client_span_at(
                 otel.name = %name,
                 otel.kind = "client",
                 otel.status_code = tracing::field::Empty,
+                otel.status_message = tracing::field::Empty,
                 client.system = %system,
                 client.operation = %operation,
                 server.address = %peer,
@@ -176,6 +181,8 @@ pub fn client_span_at(
                 client.outcome = tracing::field::Empty,
                 db.system.name = tracing::field::Empty,
                 db.operation.name = tracing::field::Empty,
+                error.type = tracing::field::Empty,
+                http.response.status_code = tracing::field::Empty,
             )
         };
     }
@@ -201,16 +208,54 @@ pub fn record_outcome(span: &tracing::Span, outcome: &'static str) {
 }
 
 /// Mark `span` failed and attach the error as an event on it (exported as an
-/// OpenTelemetry exception). The message is capped in length; keep data a
-/// caller supplied out of error messages you pass here.
+/// OpenTelemetry exception). The message is capped in length and is also the
+/// span's status message (on spans that declare `otel.status_message`, as
+/// [`client_span`] does); keep data a caller supplied out of error messages
+/// you pass here.
 pub fn record_error(span: &tracing::Span, error: &dyn std::fmt::Display) {
     record_outcome(span, "error");
+    let message = truncate(&error.to_string(), MAX_ATTR_LEN);
+    span.record("otel.status_message", message.as_str());
     tracing::error!(
         parent: span,
-        error = %truncate(&error.to_string(), MAX_ATTR_LEN),
+        error = %message,
         "{} failed",
         span.metadata().map(|m| m.name()).unwrap_or("call"),
     );
+}
+
+/// What the far end said about a failed [`client_span`] call: the service's
+/// error code (`AccessDenied`, `PreconditionFailed`) or, with no answer, what
+/// went wrong (`timeout`, `dispatch`); the HTTP status if there was one; and
+/// the service's message, if any.
+#[derive(Debug, Clone, Copy)]
+pub struct CallFailure<'a> {
+    pub error_type: &'a str,
+    pub status: Option<u16>,
+    pub message: Option<&'a str>,
+}
+
+/// [`record_error`] with the detail a client span needs to be diagnosed from
+/// the trace alone: marks `span` failed, records `error.type` and
+/// `http.response.status_code` on it, sets its status message to
+/// `<error.type> (<status>): <message>`, and attaches that as an error event.
+/// Each value is capped in length; keep data a caller supplied (object keys,
+/// ARNs naming a customer's resources) out of the message.
+pub fn record_failure(span: &tracing::Span, failure: CallFailure<'_>) {
+    let error_type = truncate(failure.error_type, MAX_ATTR_LEN);
+    span.record("error.type", error_type.as_str());
+    if let Some(status) = failure.status {
+        span.record("http.response.status_code", status);
+    }
+    let mut summary = error_type;
+    if let Some(status) = failure.status {
+        summary.push_str(&format!(" ({status})"));
+    }
+    if let Some(m) = failure.message.filter(|m| !m.is_empty()) {
+        summary.push_str(": ");
+        summary.push_str(m);
+    }
+    record_error(span, &summary);
 }
 
 /// Run `fut` inside `span`, marking the span errored if it returns `Err`.
@@ -617,6 +662,35 @@ mod tests {
                 .map(|l| Some((l, CLIENT_SPAN)))
         );
         assert_eq!(client_span("sqs", "ReceiveMessage", "h").metadata().map(|m| *m.level()), Some(tracing::Level::INFO));
+    }
+
+    /// A failed call says what the far end answered: code, status and
+    /// message land on the client span itself (attributes and status
+    /// message), not only in an event.
+    #[cfg(feature = "otel")] // reads span fields; spans exist only with `otel`
+    #[test]
+    fn record_failure_puts_the_answer_on_the_client_span() {
+        let cap = crate::telemetry::test_capture::capture();
+        let _g = crate::telemetry::test_capture::install(&cap);
+        let span = client_span("s3", "PutObject", "bucket");
+        record_failure(&span, CallFailure { error_type: "AccessDenied", status: Some(403), message: Some("Access Denied") });
+        let rec = cap.lock().unwrap().clone();
+        let get = |k: &str| rec.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert_eq!(get("client.outcome").as_deref(), Some("error"));
+        assert_eq!(get("otel.status_code").as_deref(), Some("ERROR"));
+        assert_eq!(get("error.type").as_deref(), Some("AccessDenied"));
+        assert_eq!(get("http.response.status_code").as_deref(), Some("403"));
+        assert_eq!(get("otel.status_message").as_deref(), Some("AccessDenied (403): Access Denied"));
+        assert_eq!(get("error").as_deref(), Some("AccessDenied (403): Access Denied"));
+
+        // No answer at all: no status, no message, still a typed failure.
+        let cap2 = crate::telemetry::test_capture::capture();
+        let _g2 = crate::telemetry::test_capture::install(&cap2);
+        let span = client_span("s3", "PutObject", "bucket");
+        record_failure(&span, CallFailure { error_type: "timeout", status: None, message: None });
+        let rec = cap2.lock().unwrap().clone();
+        assert!(!rec.iter().any(|(k, _)| k == "http.response.status_code"));
+        assert!(rec.iter().any(|(k, v)| k == "otel.status_message" && v == "timeout"));
     }
 
     #[cfg(feature = "otel")] // reads span fields; spans exist only with `otel`
