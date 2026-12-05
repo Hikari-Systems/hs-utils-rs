@@ -1,6 +1,6 @@
 [package]
 name = "hs-utils"
-version = "0.44.1"
+version = "0.45.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -143,8 +143,10 @@ anyhow = "1"
 log = { version = "0.4", optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio-rustls", "json"], optional = true }
-actix-web = { version = "4", optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-webpki", "json"], optional = true }
+# No default features: the `cookies` default pulls `cookie` 0.16 (GHSA-8wcq-xq25-7fhm), and hs-utils
+# reads and writes cookies from headers itself (web_login.rs).
+actix-web = { version = "4", default-features = false, features = ["macros"], optional = true }
 actix-service = { version = "2", optional = true }
 actix-http = { version = "3", optional = true }
 futures-util = { version = "0.3", optional = true }

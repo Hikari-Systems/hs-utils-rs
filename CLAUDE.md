@@ -64,6 +64,37 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
+### v0.45.0 — sqlx 0.9; actix-web without its `cookies` default
+
+**Compile break from v0.44.1: move to sqlx 0.9 in the same change.** `db` re-exports sqlx's `PgPool`, so a
+consumer still on sqlx 0.8 gets two sqlx crates and type mismatches. In the consumer's `Cargo.toml`:
+- `sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-webpki", ...] }`.
+  sqlx 0.9 split `runtime-tokio-rustls` into `runtime-tokio` + a `tls-*` feature; `tls-rustls-ring-webpki` is
+  what 0.8's `runtime-tokio-rustls` meant.
+- **Dynamic SQL needs `sqlx::AssertSqlSafe(..)`.** `query(&format!(..))` / `query(&some_string)` no longer
+  compile (`dynamic SQL strings should be audited for possible injections`). Wrap the string only where every
+  interpolated part is code-controlled (a validated identifier, a constant), never user input, which still
+  goes through `.bind()`. `query!`/`query_as!` macros and string literals are unaffected.
+- **actix-web:** declare it `default-features = false` with the features you use (usually `["macros",
+  "compress-gzip", "compress-brotli", "compress-zstd", "http2", "unicode", "compat"]`, i.e. the defaults
+  minus `cookies`). Cargo features are additive: one crate in the graph with defaults on brings `cookie`
+  back.
+
+Why: GHSA-c38w-74pg-36hr (`rsa` < 0.10, the Marvin timing attack) sits in every sqlx 0.8 lock file through
+sqlx-mysql even when MySQL is never built; sqlx 0.9 moves to `rsa` 0.10 and makes it optional.
+GHSA-8wcq-xq25-7fhm (`cookie` < 0.18.3, private-cookie nonces repeating after fork) comes from actix-web's
+`cookies` default, and actix-web 4.21 still pins `cookie` 0.16. hs-utils reads and writes cookies from
+headers itself (`web_login.rs`), so nothing here needs actix's cookie API. With both changes a consumer's
+`Cargo.lock` has no `rsa` and no `cookie`.
+
+No new spans, fields or metrics.
+
+Not shown by the compiler:
+- A consumer that calls `HttpRequest::cookie()` / `HttpResponse::cookie()` / `actix_web::cookie::*` must keep
+  actix-web's `cookies` feature (and so `cookie` 0.16) or read the `Cookie` header itself.
+- The sqlx 0.9 TLS feature choice decides the root store: `-webpki` bundles Mozilla's roots (as before);
+  `-native-roots` would read the OS store instead.
+
 ### v0.44.1 — Kratos admin errors never carry the request URL
 
 **Drop-in from v0.44.0:** bump the tag; nothing to change. A request that failed to send, or whose answer
