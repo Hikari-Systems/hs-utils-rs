@@ -288,6 +288,9 @@ pub fn init(level: &str, cfg: &OtelConfig) -> Result<OtelGuard> {
     // Cargo.toml), so it looks up the process-default CryptoProvider. Nothing
     // else installs one, and without it every HTTPS export fails at client
     // construction. `Err` just means someone got here first — theirs is fine.
+    // rustls 0.23.48 deprecates the ring provider only for lacking post-quantum key exchange; it is
+    // still supported and safe. aws-lc-rs would add a C/CMake build to every consumer image.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let base = cfg.endpoint.trim_end_matches('/');

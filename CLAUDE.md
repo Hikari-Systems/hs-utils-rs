@@ -87,11 +87,22 @@ GHSA-8wcq-xq25-7fhm (`cookie` < 0.18.3, private-cookie nonces repeating after fo
 headers itself (`web_login.rs`), so nothing here needs actix's cookie API. With both changes a consumer's
 `Cargo.lock` has no `rsa` and no `cookie`.
 
+**Also in v0.45.0:**
+- **rmcp 3.12** (from 2.1): RUSTSEC-2026-0457 (OAuth SSRF filter) and RUSTSEC-2026-0462 (unbounded Streamable
+  HTTP response buffering). A consumer using `mcp-session-store` or its own rmcp must move to `rmcp = "3.12"`
+  too, or it gets two rmcp crates.
+- **Lock refresh** clearing the other `cargo audit` findings (actix-http 3.22.3, actix-web 4.21.0, url 2.5.9,
+  crossbeam-epoch, ctutils, quinn-udp, libsqlite3-sys, tokio 1.54). A consumer's own `Cargo.lock` needs
+  `cargo update` to pick these up; bumping the tag alone moves only hs-utils.
+- **Architecture guards and CI** for hs-utils itself (see "Architecture guards").
+
 No new spans, fields or metrics.
 
 Not shown by the compiler:
 - A consumer that calls `HttpRequest::cookie()` / `HttpResponse::cookie()` / `actix_web::cookie::*` must keep
   actix-web's `cookies` feature (and so `cookie` 0.16) or read the `Cookie` header itself.
+- otel's exporter still installs rustls' *ring* provider; rustls 0.23.48 deprecates it only for lacking
+  post-quantum key exchange (allowed, with a comment, in `otel/mod.rs`).
 - The sqlx 0.9 TLS feature choice decides the root store: `-webpki` bundles Mozilla's roots (as before);
   `-native-roots` would read the OS store instead.
 
@@ -626,9 +637,36 @@ The bounds require `actix-service` and `actix-http` as direct dependencies becau
 
 ---
 
+## Architecture guards
+
+**Archetype: shared library.** `tests/architecture.rs` (ArchUnitRust, `archunit` dev-dependency) pins the
+crate's shape. Plain `cargo test` runs it locally; `.github/workflows/ci.yml` runs it on every push
+(`architecture` job), next to the release checks (`checks` job: tests with every feature, clippy
+`-D warnings`, each feature set on its own).
+
+- **Feature confinement:** each heavy crate only in the modules of the feature that enables it: sqlx (db,
+  session store, lock, pubsub, web_login_postgres), redis, actix (middleware, server, dcr_actix,
+  actix_layer), axum/tower-http (the axum-facing modules), async-graphql (controller kit, graphql_otel),
+  rmcp (resource server), the OpenTelemetry stack (otel/**, http_client), jsonwebtoken, hmac/sha2/hex.
+  No in-process cache crates; the one exception, moka in `mcp_resource_server/kratos_resolver.rs`, is a
+  known finding.
+- **Layering:** the foundation (config, telemetry, logging, genai, healthcheck, http_client) and the otel
+  infrastructure never depend on a feature module; the MCP modules never depend on the controller kit;
+  `config.rs` is a leaf. No cycles, except two named ones: the telemetry core (telemetry/genai/otel
+  forward and back under `otel`) and apply <-> resource (a test-only edge back).
+- **Library hygiene:** no stdout, env only in `config.rs`, no filesystem writes, reads only in config,
+  healthcheck and otel/procfs, only `server.rs` binds a port, process-wide statics only in telemetry.rs and
+  otel/**, and `.send()` only inside `http_client.rs`.
+
+The source scans stop at the first inline test module (`#[cfg(test)]` or `#[cfg(all(test, ..))]` then
+`mod x {`), so keep test modules at the end of the file. If a change trips a guard, fix the design, not the
+test; loosening a rule is a deliberate, reviewed decision.
+
+---
+
 ## Versioning workflow
 
-1. Implement and `cargo build` locally
+1. Implement, then `cargo test --all-features` (architecture guards included) and clippy locally; CI runs the same on push
 2. Bump `version` in `Cargo.toml`
 3. `git commit`, `git tag vX.Y.Z`, push the branch and the tag
 4. Update `tag = "vX.Y.Z"` in each consumer's `Cargo.toml`

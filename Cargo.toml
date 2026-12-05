@@ -163,7 +163,7 @@ tokio = { version = "1", default-features = false, features = ["sync", "time"], 
 tokio-stream = { version = "0.1", default-features = false, features = ["sync"], optional = true }
 async-trait = { version = "0.1", optional = true }
 uuid = { version = "1", default-features = false, features = ["v4"], optional = true }
-rmcp = { version = "2.1", default-features = false, features = ["server", "transport-streamable-http-server"], optional = true }
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-streamable-http-server"], optional = true }
 # `tokio-rustls-comp` is load-bearing, not tidiness: without a TLS feature the
 # redis crate compiles `rediss://` URLs and `TlsMode` out entirely — a URL is
 # rejected at parse time and `RedisSentinelConfig.tls` is silently inert. rustls
@@ -215,6 +215,8 @@ http-body = { version = "1", optional = true }
 bytes = { version = "1", optional = true }
 
 [dev-dependencies]
+# Architecture guards (tests/architecture.rs): module layering, feature confinement, library hygiene.
+archunit = "0.0.4"
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "test-util", "net", "io-util"] }
 # `ServiceExt::oneshot`, so the otel-axum tests can drive the REAL TraceLayer
 # instead of testing its helpers in isolation — a correct `redact_query` proves

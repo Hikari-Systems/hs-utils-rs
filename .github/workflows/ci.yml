@@ -1,0 +1,54 @@
+name: CI
+
+# hs-utils has no image build, so this is its only gate: the tag is the release, and consumers pin it.
+# `architecture` is the ArchUnit guard (tests/architecture.rs: feature confinement, layering, library
+# hygiene). `checks` is the pre-tag list from the hs-utils skill: tests with every feature, clippy,
+# and each feature set on its own (a missing `dep:` hides under --all-features). The live Redis and
+# Postgres tests skip here unless HS_UTILS_TEST_REDIS_URL / HS_UTILS_TEST_PG_URL are set; run them
+# locally against docker when touching those modules. Plain `cargo test` runs the architecture tests
+# locally too.
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+
+jobs:
+  architecture:
+    runs-on: ${{ fromJSON(vars.RUNNER_MAP || '{}')['linux-any-light'] || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: false
+      - name: Architecture guards
+        run: cargo test --locked --all-features --test architecture
+
+  checks:
+    runs-on: ${{ fromJSON(vars.RUNNER_MAP || '{}')['linux-any-heavy'] || 'ubuntu-latest' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: false
+      - name: Tests (all features)
+        run: cargo test --locked --all-features
+      - name: Clippy
+        run: cargo clippy --locked --all-features --all-targets -- -D warnings
+      - name: Feature sets on their own
+        run: |
+          set -e
+          for f in "otel,http-client" http-client web otel-actix otel-axum db pubsub lock-postgres \
+                   web-login web-login-postgres web-login-redis mcp-resource-server mcp-session-store \
+                   mcp-auth-actix mcp-auth-axum controller controller-payments avatar-hook consent-bridge; do
+            echo "::group::--features $f"; cargo check --locked --features "$f"; echo "::endgroup::"
+          done
+          cargo check --locked --no-default-features
