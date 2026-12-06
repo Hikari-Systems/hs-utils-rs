@@ -764,3 +764,38 @@ pub(crate) mod test_export {
         (url, seen)
     }
 }
+
+#[cfg(test)]
+mod client_failure_tests {
+    use crate::telemetry::{client_span, record_failure, CallFailure};
+    use opentelemetry::trace::Status;
+    use opentelemetry_sdk::trace::SpanData;
+
+    fn attr(s: &SpanData, k: &str) -> Option<String> {
+        s.attributes.iter().find(|kv| kv.key.as_str() == k).map(|kv| kv.value.to_string())
+    }
+
+    /// The failure is the exported span's status description (what a trace
+    /// viewer shows beside "Error"), not just an attribute; the code and the
+    /// HTTP status are attributes. Entered or not.
+    #[test]
+    fn record_failure_exports_the_status_description() {
+        let ex = super::test_export::install("info");
+        let span = client_span("s3", "PutObject", "bucket");
+        span.in_scope(|| {});
+        record_failure(&span, CallFailure { error_type: "AccessDenied", status: Some(403), message: Some("Access Denied") });
+        drop(span);
+        let unentered = client_span("sqs", "SendMessage", "queue");
+        record_failure(&unentered, CallFailure { error_type: "timeout", status: None, message: None });
+        drop(unentered);
+
+        let spans = ex.finished();
+        let s3 = spans.iter().find(|s| s.name == "s3 PutObject").expect("s3 span exported");
+        assert_eq!(s3.status, Status::error("AccessDenied (403): Access Denied"));
+        assert_eq!(attr(s3, "error.type").as_deref(), Some("AccessDenied"));
+        assert_eq!(attr(s3, "http.response.status_code").as_deref(), Some("403"));
+        let sqs = spans.iter().find(|s| s.name == "sqs SendMessage").expect("sqs span exported");
+        assert_eq!(sqs.status, Status::error("timeout"));
+        assert_eq!(attr(sqs, "http.response.status_code"), None);
+    }
+}

@@ -142,7 +142,7 @@ const DB_SYSTEMS: &[&str] = &["redis", "postgresql"];
 ///   sets it.
 ///
 /// A failed call's detail goes on with [`record_failure`]: `error.type`,
-/// `http.response.status_code` and the status message (`otel.status_message`).
+/// `http.response.status_code` and the status message (`otel.status_description`).
 /// Span attributes only; none of them is a metric label.
 pub fn client_span(system: &str, operation: &str, peer: &str) -> tracing::Span {
     client_span_at(tracing::Level::INFO, system, operation, peer)
@@ -173,7 +173,7 @@ pub fn client_span_at(
                 otel.name = %name,
                 otel.kind = "client",
                 otel.status_code = tracing::field::Empty,
-                otel.status_message = tracing::field::Empty,
+                otel.status_description = tracing::field::Empty,
                 client.system = %system,
                 client.operation = %operation,
                 server.address = %peer,
@@ -209,13 +209,13 @@ pub fn record_outcome(span: &tracing::Span, outcome: &'static str) {
 
 /// Mark `span` failed and attach the error as an event on it (exported as an
 /// OpenTelemetry exception). The message is capped in length and is also the
-/// span's status message (on spans that declare `otel.status_message`, as
+/// span's status message (on spans that declare `otel.status_description`, as
 /// [`client_span`] does); keep data a caller supplied out of error messages
 /// you pass here.
 pub fn record_error(span: &tracing::Span, error: &dyn std::fmt::Display) {
     record_outcome(span, "error");
     let message = truncate(&error.to_string(), MAX_ATTR_LEN);
-    span.record("otel.status_message", message.as_str());
+    span.record("otel.status_description", message.as_str());
     tracing::error!(
         parent: span,
         error = %message,
@@ -680,7 +680,7 @@ mod tests {
         assert_eq!(get("otel.status_code").as_deref(), Some("ERROR"));
         assert_eq!(get("error.type").as_deref(), Some("AccessDenied"));
         assert_eq!(get("http.response.status_code").as_deref(), Some("403"));
-        assert_eq!(get("otel.status_message").as_deref(), Some("AccessDenied (403): Access Denied"));
+        assert_eq!(get("otel.status_description").as_deref(), Some("AccessDenied (403): Access Denied"));
         assert_eq!(get("error").as_deref(), Some("AccessDenied (403): Access Denied"));
 
         // No answer at all: no status, no message, still a typed failure.
@@ -690,7 +690,7 @@ mod tests {
         record_failure(&span, CallFailure { error_type: "timeout", status: None, message: None });
         let rec = cap2.lock().unwrap().clone();
         assert!(!rec.iter().any(|(k, _)| k == "http.response.status_code"));
-        assert!(rec.iter().any(|(k, v)| k == "otel.status_message" && v == "timeout"));
+        assert!(rec.iter().any(|(k, v)| k == "otel.status_description" && v == "timeout"));
     }
 
     #[cfg(feature = "otel")] // reads span fields; spans exist only with `otel`

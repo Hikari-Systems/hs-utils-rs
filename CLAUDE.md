@@ -64,6 +64,38 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
+### v0.46.0 — a failed client call says why: `record_failure` and the client span's status description
+
+**Drop-in from v0.45.0: bump the tag; nothing to change.** (From v0.44.x or older, v0.45.0's sqlx 0.9 move
+comes first.)
+
+New, opt-in: `telemetry::record_failure(&span, CallFailure { error_type, status, message })`, also exported as
+`otel::record_failure` / `otel::CallFailure`. For a `client_span` call whose far end answered with a code (an AWS
+SDK service error, an SMTP reply) or that got no answer (`timeout`, `dispatch`). It marks the span failed like
+`record_error` and also records:
+- `error.type`: the service's error code (`AccessDenied`) or what went wrong (`timeout`).
+- `http.response.status_code`: the HTTP status, when there was one.
+- The span's OpenTelemetry status description, `<error.type> (<status>): <message>`, also attached as the error
+  event.
+
+`client_span` / `client_span_at` now declare `otel.status_description`, `error.type` and
+`http.response.status_code` (empty until recorded). These are span attributes only. No new metrics, and no new
+labels on `hs.client.operation.duration`.
+
+Not shown by the compiler:
+- **`record_error` now sets the status description** on spans that declare `otel.status_description` (every
+  client span). Errored client spans used to export `Error` with an empty description. They now show the
+  (capped) error text in the trace viewer's status, not only in the event. As before, keep caller-supplied data
+  (object keys, recipients, resource names that identify a customer) out of what you pass to `record_error` and
+  `record_failure`.
+- **The field is `otel.status_description`**, the name tracing-opentelemetry maps to the OpenTelemetry status.
+  A consumer that records `otel.status_message` on its own spans exports only a plain attribute of that name,
+  and the span's status description stays empty.
+- **`error.type` and `http.response.status_code` recorded on an hs-utils client span used to be dropped,** because
+  they weren't declared. A consumer that already recorded them (and saw nothing) now gets them in its traces.
+- An error that is the call's other expected answer (a conditional PUT's 412, a create's 409 "already there") is
+  not a failure: use `record_outcome(&span, "exists")`, which keeps it out of `client.outcome=error`.
+
 ### v0.45.0 — sqlx 0.9; actix-web without its `cookies` default
 
 **Compile break from v0.44.1: move to sqlx 0.9 in the same change.** `db` re-exports sqlx's `PgPool`, so a
