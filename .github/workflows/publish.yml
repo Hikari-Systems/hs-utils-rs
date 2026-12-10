@@ -1,0 +1,51 @@
+name: Publish
+
+# A `vX.Y.Z` tag publishes that version to crates.io. Trusted publishing: the job
+# trades its GitHub OIDC token for a short-lived crates.io token
+# (rust-lang/crates-io-auth-action), so no registry token is stored in the repo.
+# The crate's trusted-publisher entry on crates.io names this repo and this file.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tag matches Cargo.toml
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"; exit 1
+          fi
+      - name: Already on crates.io?
+        id: published
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -A 'hs-utils-rs publish workflow' \
+            "https://crates.io/api/v1/crates/hs-utils/${GITHUB_REF_NAME#v}")
+          if [ "$code" = 200 ]; then
+            echo "::notice::hs-utils ${GITHUB_REF_NAME#v} is already on crates.io; nothing to publish"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Tests (all features)
+        if: steps.published.outputs.skip != 'true'
+        run: cargo test --locked --all-features
+      - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.published.outputs.skip != 'true'
+        id: auth
+      - name: Publish
+        if: steps.published.outputs.skip != 'true'
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

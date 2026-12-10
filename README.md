@@ -4,13 +4,16 @@ Shared Rust utilities for all Hikari Systems backend services. Provides a consis
 
 ## Usage
 
-Add to `Cargo.toml`:
+Add to `Cargo.toml`, with the features you use:
 
 ```toml
-hs-utils = { git = "https://github.com/Hikari-Systems/hs-utils-rs", tag = "v0.2.2" }
+hs-utils = { version = "0.47", features = ["db", "web"] }
 ```
 
-Always pin to a tag. Never use a path dependency or `branch = "main"` in production services.
+Published on [crates.io](https://crates.io/crates/hs-utils) from v0.47.0, with API docs on
+[docs.rs](https://docs.rs/hs-utils). Every feature is optional; a service compiles only what it enables.
+The git form (`git = "https://github.com/Hikari-Systems/hs-utils-rs", tag = "vX.Y.Z"`) still works for every
+tag, including the ones before v0.47.0. Never use a path dependency or `branch = "main"` in production services.
 
 ---
 
@@ -190,26 +193,15 @@ The factory closure is identical to what you'd pass to `HttpServer::new`. The fu
 
 ---
 
-## Adding a new version
+## Releasing a new version
 
-```bash
-# 1. Make changes and verify they build
-cargo build
+1. Bump `version` in `Cargo.toml` (any `cargo` command then refreshes `Cargo.lock`) and commit both.
+2. Tag the commit `vX.Y.Z`, matching that version, and push the branch and the tag.
+3. The `publish` workflow checks the tag matches `Cargo.toml`, runs the tests, and publishes to crates.io
+   with crates.io trusted publishing (GitHub OIDC; no stored token).
 
-# 2. Bump version in Cargo.toml
-# version = "0.2.3"
-
-# 3. Commit, push, tag
-git add -A
-git commit -m "feat: ..."
-git tag v0.2.3
-git push origin main
-git push origin v0.2.3
-
-# 4. Update each service's Cargo.toml tag and run cargo build to refresh Cargo.lock
-```
-
-Never update a service to point at a new tag before the tag exists on GitHub — `cargo build` will fail.
+Never move or re-push a tag, and never try to republish a version: crates.io versions are immutable. A
+wrong release is fixed by the next patch.
 
 ## License
 

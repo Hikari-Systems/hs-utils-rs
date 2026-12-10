@@ -64,6 +64,19 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
+### v0.47.0 — published on crates.io
+
+**Drop-in from v0.46.0: bump the tag, or switch to `hs-utils = { version = "0.47", features = [...] }`;
+nothing else to change.** No code changes: package metadata (description, repository, keywords, docs.rs
+all-features) and a tag-triggered publish workflow only.
+
+Not shown by the compiler:
+- The crates.io package carries only `src/`, `Cargo.toml`, `README.md` and `LICENSE`; tests, examples and
+  docs stay in the repo.
+- A consumer switched to the registry form resolves hs-utils from crates.io in its `Cargo.lock` (a
+  `registry+` source and a checksum instead of a `git+...#<sha>` source). Its Docker build no longer needs
+  GitHub access for hs-utils.
+
 ### v0.46.0 — a failed client call says why: `record_failure` and the client span's status description
 
 **Drop-in from v0.45.0: bump the tag; nothing to change.** (From v0.44.x or older, v0.45.0's sqlx 0.9 move
@@ -704,11 +717,16 @@ test; loosening a rule is a deliberate, reviewed decision.
 
 1. Implement, then `cargo test --all-features` (architecture guards included) and clippy locally; CI runs the same on push
 2. Bump `version` in `Cargo.toml`
-3. `git commit`, `git tag vX.Y.Z`, push the branch and the tag
-4. Update `tag = "vX.Y.Z"` in each consumer's `Cargo.toml`
-5. Run `cargo build` in each consumer to refresh `Cargo.lock`
+3. `git commit`, `git tag -a vX.Y.Z` (the tag must equal the `Cargo.toml` version), push the branch and the tag
+4. The tag push runs `.github/workflows/publish.yml`: it checks tag == version, runs the tests, and
+   publishes to crates.io through trusted publishing (GitHub OIDC, no stored token). Confirm the version
+   is on <https://crates.io/crates/hs-utils> before pointing a consumer at it
+5. Update each consumer's `Cargo.toml` and run `cargo update -p hs-utils` to refresh `Cargo.lock`
 
-**Never use a path dependency** (`path = "../hs-utils-rs"`) in a consumer. Always use `git + tag`. This ensures the consumer's `Cargo.lock` pins to a specific commit and Docker builds are reproducible.
+From v0.47.0 a consumer can take the crates.io form, `hs-utils = { version = "0.47", features = [...] }`, or
+keep `git + tag`; both resolve to the same code. **Never use a path dependency** (`path = "../hs-utils-rs"`) in
+a consumer: Docker builds and the lockfile need a registry version or `git + tag`. A published version can
+never be replaced, so a wrong release is fixed by the next patch, never by moving a tag.
 
 **Never update a consumer's tag before pushing it to GitHub.** `cargo build` fetches from the remote; if the tag doesn't exist yet, the build fails.
 
