@@ -64,6 +64,12 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
+### v0.47.1 — README rewritten
+
+**Drop-in from v0.47.0: bump the version or tag; nothing else to change.** Documentation only: the README
+(also the crates.io page) now covers every feature and module, the layered config loader, `healthcheck`'s
+`deps` token and the newer `DbConfig` keys. No code changes.
+
 ### v0.47.0 — published on crates.io
 
 **Drop-in from v0.46.0: bump the tag, or switch to `hs-utils = { version = "0.47", features = [...] }`;

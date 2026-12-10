@@ -1,195 +1,297 @@
-# hs-utils-rs
+# hs-utils
 
-Shared Rust utilities for all Hikari Systems backend services. Provides a consistent foundation for config loading, database connectivity, HTTP server startup, logging, healthchecks, and actix-web middleware so that service `main.rs` files stay small and cross-cutting concerns can be improved in one place.
+Shared building blocks for Rust web services: layered JSON config with secret-file indirection,
+Postgres pools, a dependency-free container healthcheck, OpenTelemetry traces and metrics,
+actix-web and axum middleware, browser OAuth2 login over Ory Kratos/Hydra with shared session
+stores, MCP (Model Context Protocol) resource-server auth, cross-replica locks and pub/sub, and a
+toolkit for async-graphql controllers.
 
-## Usage
+Everything beyond config, logging, the healthcheck and the span helpers is behind a cargo
+feature, so a service compiles only what it uses.
 
-Add to `Cargo.toml`, with the features you use:
+## Install
 
 ```toml
-hs-utils = { version = "0.47", features = ["db", "web"] }
+[dependencies]
+hs-utils = { version = "0.47", features = ["db", "web", "otel-actix"] }
 ```
 
-Published on [crates.io](https://crates.io/crates/hs-utils) from v0.47.0, with API docs on
-[docs.rs](https://docs.rs/hs-utils). Every feature is optional; a service compiles only what it enables.
-The git form (`git = "https://github.com/Hikari-Systems/hs-utils-rs", tag = "vX.Y.Z"`) still works for every
-tag, including the ones before v0.47.0. Never use a path dependency or `branch = "main"` in production services.
+Published on [crates.io](https://crates.io/crates/hs-utils) from v0.47.0; API docs are on
+[docs.rs](https://docs.rs/hs-utils). Every release is also tagged in git, so
+`hs-utils = { git = "https://github.com/Hikari-Systems/hs-utils-rs", tag = "vX.Y.Z" }` works too,
+including for versions before v0.47.0. Don't depend on a path or a branch in anything you deploy.
+
+## Features
+
+| Feature | Gives you | Implies |
+|---|---|---|
+| *(always on)* | `config`, `logging`, `healthcheck`, `telemetry`, `genai` | |
+| `db` | `db`: `build_pool`, `build_lazy_pool` (sqlx/Postgres) | |
+| `web` | `middleware` (timing, API key, forwarded headers) and `server::run` for actix-web | |
+| `http-client` | `http_client::send` and `SendTraced`: reqwest 0.12 with a client span and `traceparent` | |
+| `otel` | `otel::init`: OTLP traces and metrics behind the `tracing` macros | |
+| `otel-actix` | `otel::actix_trace()` server middleware | `otel`, `web` |
+| `otel-axum` | `otel::axum_trace_layer()` and `otel::OtelExtension` | `otel`, `otel-graphql` |
+| `otel-graphql` | `otel::OtelExtension`: a span per async-graphql operation | `otel` |
+| `pubsub` | `EventBus` over Postgres `LISTEN/NOTIFY`, with an in-memory fallback | `db` |
+| `pubsub-redis` | `RedisEventBus` (redis `PUBLISH/SUBSCRIBE`) | `pubsub`, `web-login-redis` |
+| `pubsub-axum` | `pubsub::sse_stream`: an event bus as an axum Server-Sent Events response | `pubsub` |
+| `lock` | `lock::LockManager`, in-process backend | |
+| `lock-postgres` | advisory locks on the session store's Postgres | `lock`, `web-login-postgres` |
+| `lock-redis` | `SET NX PX` leases on the session store's redis | `lock`, `web-login-redis` |
+| `mcp-auth` | framework-free RFC 7591 dynamic-client-registration proxy | `http-client` |
+| `mcp-auth-actix` / `mcp-auth-axum` | the DCR proxy as an actix or axum handler | `mcp-auth` |
+| `mcp-resource-server` | OAuth 2.1 resource server for an MCP endpoint: JWT/JWKS, RFC 9728 metadata, Kratos user resolution, axum middleware | `mcp-auth-axum` |
+| `mcp-session-store` | an rmcp `SessionStore` for cross-replica streamable-HTTP sessions | `mcp-resource-server` |
+| `web-login` | `web_login` (browser Authorization-Code login, cookie session) and `session_store` | `mcp-resource-server` |
+| `web-login-postgres` | Postgres session store | `web-login`, `db` |
+| `web-login-redis` | redis session store, Sentinel or single node | `web-login` |
+| `controller` | `controller`: shared async-graphql types, resolver fragments, terms, Kratos admin client | `web-login` |
+| `controller-payments` | Stripe client and payment resolver fragments | `controller` |
+| `consent-bridge` | `hydra_bridge`: an Ory Hydra login/consent/logout provider (axum) | `avatar-hook`, `http-client` |
+| `avatar-hook` | `avatar_hook`: a Kratos post-flow webhook that stores a provider avatar via an image service | `http-client` |
+
+Cargo.toml has a comment on each feature saying why it exists and what it pulls in.
+
+## A service's `main`
+
+A typical actix-web service:
+
+```rust
+use actix_web::{web, App};
+use serde::Deserialize;
+
+#[derive(Deserialize, Clone)]
+struct AppConfig {
+    server: ServerConfig,
+    log: LogConfig,
+    db: hs_utils::db::DbConfig,
+    otel: hs_utils::otel::OtelConfig,
+}
+// ServerConfig { port: u16, api_key: Option<String> }, LogConfig { level: String }, ...
+
+fn load() -> anyhow::Result<AppConfig> {
+    Ok(serde_json::from_value(hs_utils::config::load_layered_value()?)?)
+}
+
+#[actix_web::main]
+async fn main() -> anyhow::Result<()> {
+    // `myservice healthcheck` probes the running server and exits.
+    hs_utils::healthcheck::check_subcommand(load().map(|c| c.server.port).unwrap_or(3000));
+
+    let cfg = load()?;
+    let _otel = hs_utils::otel::init(&cfg.log.level, &cfg.otel)?; // or hs_utils::logging::init
+    let pool = hs_utils::db::build_pool(&cfg.db).await?;
+    let api_key = cfg.server.api_key.clone().unwrap_or_default();
+
+    hs_utils::server::run(cfg.server.port, move || {
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .wrap(hs_utils::middleware::ApiKey(api_key.clone()))
+            .wrap(hs_utils::otel::actix_trace())
+            .route("/healthcheck", web::get().to(|| async { "OK" }))
+    })
+    .await
+}
+```
 
 ---
 
 ## Modules
 
-### `hs_utils::config`
+Short orientation for each module. The module-level docs on [docs.rs](https://docs.rs/hs-utils)
+are the reference.
 
-Config loading helpers. The standard pattern for every service `load()` function:
+### `config`
 
-```rust
-use hs_utils::config::{apply_env_overrides, prepare_config};
+**`load_layered_value()`** is the loader to use. It returns a `serde_json::Value` for you to
+deserialise into your own config struct, built in this order:
 
-pub fn load() -> anyhow::Result<AppConfig> {
-    let path = std::env::var("CONFIG_PATH").unwrap_or_else(|_| "config.json".to_string());
-    let mut root: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-
-    // optional: deep_merge for /sandbox overlay
-    // if let Ok(overlay) = std::fs::read_to_string("/sandbox/config.json") { ... }
-
-    prepare_config(&mut root);       // resolve [SECRET]: files + normalise types
-    apply_env_overrides(&mut root);  // KEY__subkey=val env var overrides
-    Ok(serde_json::from_value(root)?)
-}
-```
-
-**Config priority (lowest → highest):**
-1. `config.json` (or `$CONFIG_PATH`)
-2. `/sandbox/config.json` overlay merged with `deep_merge` (services that use this opt in explicitly)
-3. Env vars: `KEY__subkey=val` (exact camelCase, `__` separator)
-
-**Secret file indirection:**
-
-Any config value starting with `[SECRET]:` is replaced with the contents of the file at the given path. This is handled automatically inside `prepare_config` — no explicit call needed:
+1. The base file: `/app/config.json` if it exists, otherwise `config.json` in the working directory.
+2. `${CONFIG_PATH:-/sandbox}/config.json`, deep-merged over the base when present. `CONFIG_PATH`
+   names the overlay *directory*.
+3. Environment overrides: `section__key__subkey=value` sets `section.key.subkey` (exact camelCase
+   names, `__` as the separator).
+4. Secret files: any string value starting `[SECRET]:` is replaced with the contents of the file it
+   names. This runs last, so an environment override can be a `[SECRET]:` reference too.
 
 ```json
 { "db": { "password": "[SECRET]:/run/secrets/db_password" } }
 ```
 
-**Deserialiser attributes:**
-
-Fields whose JSON representation may be a string use `#[serde(deserialize_with = "...")]`:
+Every scalar is then normalised to a string, so `3000` and `"3000"`, or `true` and `"true"`, read
+the same. Deserialise non-string fields with the helpers, which accept either form:
 
 ```rust
 #[serde(deserialize_with = "hs_utils::config::deser_u16_or_str")]
 pub port: u16,
-
-#[serde(deserialize_with = "hs_utils::config::deser_opt_bool_or_str")]
+#[serde(default, deserialize_with = "hs_utils::config::deser_opt_bool_or_str")]
 pub enabled: Option<bool>,
+#[serde(default, deserialize_with = "hs_utils::config::deser_string_list")]
+pub hosts: Vec<String>, // a JSON array, or "a,b,c" from an env var
 ```
 
-Available deserializers: `deser_bool_or_str`, `deser_opt_bool_or_str`, `deser_u8_or_str`, `deser_u16_or_str`, `deser_u32_or_str`, `deser_opt_u32_or_str`, `deser_i32_or_str`, `deser_opt_i32_or_str`, `deser_i64_or_str`, `deser_opt_i64_or_str`, `deser_f64_or_str`, `deser_opt_f64_or_str`.
+Deserialisers: `deser_bool_or_str`, `deser_u8_or_str`, `deser_u16_or_str`, `deser_u32_or_str`,
+`deser_i32_or_str`, `deser_i64_or_str`, `deser_f64_or_str`, the `deser_opt_*` form of each except
+`u8` and `u16`, and `deser_string_list`.
 
-> **Do not use the `config` crate.** It lowercases all JSON keys, silently breaking camelCase fields like `caCertFile`, `bucketName`, `secretSalt`.
+The pieces are public for services that assemble config themselves: `load_layered_from`,
+`deep_merge`, `apply_env_overrides`, `prepare_config`, `resolve_secrets`, `normalize_to_strings`.
 
----
+Shared config types: `DbConfig` / `DbSslConfig` (also re-exported from `db`), `DataServiceConfig`
+(`{ url, apiKey }` for a downstream service), and `SessionConfig` / `SessionRedisConfig` for the
+browser-session store.
 
-### `hs_utils::db`
+Don't use the `config` crate for these files: it lowercases keys, which breaks camelCase fields.
 
-Shared PostgreSQL config struct and pool builder.
-
-Embed `DbConfig` directly in your service's `AppConfig`:
+### `db` (feature `db`)
 
 ```rust
-use hs_utils::db::DbConfig;
-
-#[derive(Debug, serde::Deserialize, Clone)]
-pub struct AppConfig {
-    pub server: ServerConfig,
-    pub log: LogConfig,
-    pub db: DbConfig,
-}
+let pool = hs_utils::db::build_pool(&cfg.db).await?;     // connects now; fails if it can't
+let pool = hs_utils::db::build_lazy_pool(&cfg.db)?;      // connects on first query
 ```
 
-Build the pool in `main.rs`:
+`DbConfig` fields: `host`, `port` (string or number), `database`, `username`, `password`, `ssl`,
+`minpool` (default 0), `maxpool` (default 3), `idletimeoutsecs` (close idle connections after this
+long; default off), `slowqueryms` (log slower statements at WARN, without their bind values;
+default 1000, `0` turns it off). `ssl` is `{ enabled, verify, caCertFile }`: enabled and verified
+is `VerifyFull`, enabled and unverified is `Require`, otherwise `Prefer`. With `otel`, the pool
+reports its connection counts as metrics.
 
-```rust
-let pool = hs_utils::db::build_pool(&cfg.db).await?;
+### `healthcheck`
+
+A stdlib-only HTTP probe for a container `HEALTHCHECK`, so the image needs no curl. Call
+`check_subcommand(default_port)` first thing in `main`. It does nothing unless the first argument
+is `healthcheck`; then it requests `/healthcheck` and exits 0 on a 200, 1 otherwise.
+
+```text
+server healthcheck                  # localhost:<default_port>
+server healthcheck deps             # /healthcheck?deps=true, for services that check their dependencies there
+server healthcheck myhost 3000 deps
 ```
-
-**`DbConfig` fields:**
-
-| Field | Type | Notes |
-|---|---|---|
-| `host` | `String` | |
-| `port` | `String` | Parsed at runtime; tolerates `"5432"` or `5432` in JSON |
-| `database` | `String` | |
-| `username` | `String` | |
-| `password` | `String` | Can be a `[SECRET]:/path` reference |
-| `ssl` | `Option<DbSslConfig>` | |
-| `minpool` | `Option<u32>` | Default 0 |
-| `maxpool` | `Option<u32>` | Default 3 |
-
-**`DbSslConfig` fields:** `enabled: Option<bool>`, `verify: Option<bool>`, `ca_cert_file: Option<String>`.
-
-**SSL mode selection:**
-- `enabled=true, verify=true` → `VerifyFull`
-- `enabled=true, verify=false` → `Require`
-- absent / `enabled=false` → `Prefer`
-
----
-
-### `hs_utils::healthcheck`
-
-Stdlib-only TCP healthcheck — no async, no reqwest, no extra dependencies. Safe to call before the Tokio runtime starts.
-
-**`check_subcommand(default_port)`** — call unconditionally at the top of every `main`. No-op unless `argv[1] == "healthcheck"`. Parses optional `argv[2]` (host) and `argv[3]` (port), runs the check, and calls `process::exit(0/1)`:
-
-```rust
-#[actix_web::main]
-async fn main() -> anyhow::Result<()> {
-    hs_utils::healthcheck::check_subcommand(
-        config::load().map(|c| c.server.port).unwrap_or(3000),
-    );
-    // ...
-}
-```
-
-**Dockerfile:**
 
 ```dockerfile
 HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=3 \
     CMD ["/app/server", "healthcheck"]
 ```
 
-**`run(host, port) -> bool`** — the underlying check if you need it directly.
+`run(host, port, deps) -> bool` is the probe on its own.
 
----
+### `logging`
 
-### `hs_utils::logging`
+`init(level)` installs a plain `tracing` fmt subscriber with an `EnvFilter` (`"info"`,
+`"warn,sqlx=error"`); an invalid filter falls back to `info`. Services with the `otel` feature
+call `otel::init` instead, which installs the same fmt layer.
 
-Initialise `tracing_subscriber` with a level filter string. Call once after config is loaded:
-
-```rust
-hs_utils::logging::init(&cfg.log.level);
-```
-
-Accepts any valid `EnvFilter` string (e.g. `"info"`, `"debug"`, `"warn,sqlx=error"`). Falls back to `"info"` if the string cannot be parsed.
-
----
-
-### `hs_utils::middleware`
-
-**`timing()`** — returns an actix-web `Logger` middleware that logs each request as `METHOD /path → STATUS (Xms)`:
+### `otel` (feature `otel`)
 
 ```rust
-App::new()
-    .wrap(hs_utils::middleware::timing())
+let _otel = hs_utils::otel::init(&cfg.log.level, &cfg.otel)?; // inside the Tokio runtime; keep the guard
+let router = router.layer(hs_utils::otel::axum_trace_layer()); // otel-axum
+App::new().wrap(hs_utils::otel::actix_trace())                 // otel-actix
 ```
 
-**`ApiKey(key)`** — validates the `X-Api-Key` request header. Empty key allows all requests with a warning (for unconfigured deployments). Wrong key returns `401 Unauthorized`:
+Exports the existing `tracing` spans and events over OTLP/HTTP, propagates W3C `traceparent` in
+and out, and records request durations, in-flight counts, DB pool, session, pub/sub and
+process/container resource metrics (CPU, memory, I/O, pressure stall). It is inert until
+`otel.enabled` is true, so compiling the feature in changes nothing on its own.
+
+```json
+{
+  "otel": {
+    "enabled": "true",
+    "endpoint": "https://api.honeycomb.io",
+    "apiKey": "[SECRET]:/run/secrets/otel-api-key",
+    "serviceName": "my-service",
+    "environment": "preview",
+    "sampleRatio": "1.0"
+  }
+}
+```
+
+Also: `level`, `metricsEnabled`, `metricsIntervalSecs`, `processMetrics`, `metricsDataset`, and
+`apiKeyRequired` (set it false for an OpenTelemetry Collector that holds the key itself).
+[`examples/otel-collector`](examples/otel-collector) has a Collector config.
+
+### `telemetry`, `http_client` and `genai`
+
+- `telemetry::client_span(system, operation, peer)` with `record_error` / `record_outcome` gives
+  your own outbound calls (SMTP, say) the same client span the crate's calls get. Name the
+  operation, never the data: span names and attributes are published to the trace store.
+- `http_client::send(request)`, or `.send_traced()` via the `SendTraced` trait, sends a reqwest 0.12
+  request with a client span, a redacted URL and, with `otel`, an outbound `traceparent`.
+- `genai::GenAiCall` records one span, log line and set of metrics per generative-AI call: tokens,
+  time to first chunk, throughput, model and provider.
+
+### `middleware` and `server` (feature `web`, actix-web)
+
+- `middleware::timing()`: a request logger writing `METHOD /path → STATUS (X ms)`.
+- `middleware::ApiKey(key)`: requires a matching `X-Api-Key` header and returns 401 otherwise. An
+  empty key lets every request through and logs a warning.
+- `middleware::forwarded_for(req, prefix)`: the external base and full URL from
+  `X-Forwarded-Proto/Port/Host`, falling back to the request itself.
+- `server::run(port, factory)`: binds `0.0.0.0:port` and runs the app, so startup and shutdown
+  behaviour lives in one place.
+
+### `web_login` and `session_store` (feature `web-login`, axum)
+
+Browser login by OAuth2 Authorization Code against an OIDC provider, with user data from Ory
+Kratos and a cookie session. `web_login::gate` redirects unauthenticated requests to the provider
+and handles the callback. The post-login destination is always reduced to an origin-relative path,
+so it cannot be turned into an open redirect.
+
+`session_store::build_session_store(&cfg.session)` builds the session store from config.
+`session.store` is `postgres`, `redis` or `memory`. When set, a store that can't be built is a
+startup error rather than a silent fall back to memory, because replica-local sessions log users
+out behind a load balancer. `session.requiredAtBoot: false` lets a Postgres-backed service start
+before its database is reachable. The returned `SessionSetup` also hands out locks and an event
+bus built on the same backend.
+
+### `lock` (features `lock`, `lock-postgres`, `lock-redis`)
+
+Named locks across replicas for short critical sections, taken from `SessionSetup::locks()`:
 
 ```rust
-let api_key = cfg.server.api_key.clone().unwrap_or_default();
-App::new()
-    .wrap(hs_utils::middleware::ApiKey(api_key))
+let guard = locks.acquire("edit-secret", Duration::from_secs(5)).await?;
+// ... read, change, write ...
+guard.release().await;
 ```
 
-**`forwarded_for(req, x_prefix)`** — extracts `X-Forwarded-Proto`, `X-Forwarded-Port`, and `X-Forwarded-Host` headers (with an optional prefix) and returns a `ForwardedInfo { base_url, full_url }`. Falls back to the request's own protocol/host when headers are absent.
+Postgres uses session advisory locks, released if the holder's connection dies. Redis uses leases
+(`LockManager::with_lease`, default 60 s), which must outlast the longest critical section. A
+memory store gets in-process locks.
 
----
+### `pubsub` (feature `pubsub`)
 
-### `hs_utils::server`
+A typed `EventBus<E>` with `publish` and `subscribe`, fanning events out to every replica:
+`PgEventBus` (Postgres `LISTEN/NOTIFY`), `RedisEventBus` (`pubsub-redis`) and `InMemoryEventBus`
+(one process only). With `pubsub-axum`, `sse_stream(bus.subscribe())` serves the bus as an
+`EventSource` stream.
 
-Wraps `HttpServer::new(...).bind(...).run()` in a single call. All cross-cutting startup/shutdown hooks (SNS lifecycle notifications, etc.) live here — services get them for free when the crate is updated.
+### `mcp_auth` and `mcp_resource_server` (features `mcp-auth*`, `mcp-resource-server`)
 
-```rust
-hs_utils::server::run(port, move || {
-    App::new()
-        .app_data(state.clone())
-        .route("/healthcheck", web::get().to(|| async { "OK" }))
-        .configure(routes::configure)
-})
-.await
-```
+Auth for hosting an MCP server behind OAuth 2.1. `mcp_auth` is an RFC 7591 dynamic client
+registration proxy that forwards to the authorization server (Ory Hydra) and injects an audience
+allowlist. `mcp_resource_server::apply_mcp_auth` returns the public router (RFC 9728 metadata,
+optional `/register`) and the `AuthState` to layer onto the protected routes: JWT verification
+with a JWKS cache, and Kratos-backed user resolution. `mcp-session-store` adds a shared rmcp
+session store for running several replicas.
 
-The factory closure is identical to what you'd pass to `HttpServer::new`. The function logs `"Listening on port {port}"` before starting and returns when the server shuts down.
+### `controller` (feature `controller`)
+
+Building blocks for async-graphql controllers: `CoreConfig` / `CoreServices`, a per-request
+`GqlContext`, shared output types, and resolver fragments to merge into your own schema with
+`#[derive(MergedObject)]` (signed-in user, terms acceptance and, with `controller-payments`,
+Stripe subscriptions). Each controller keeps its own state and schema.
+
+### `hydra_bridge` and `avatar_hook` (features `consent-bridge`, `avatar-hook`, axum)
+
+- `HydraBridge::new(cfg).router()`: the `/api/oauth/*` login, consent and logout provider routes a
+  login UI drives for Ory Hydra, resolving the identity from Kratos and adding namespaced claims.
+- `AvatarHook::new(cfg).router()`: `POST /api/hooks/post-flow`, a Kratos webhook that copies a
+  social-login avatar into an image service and records its id on the identity.
+
+Both are called before a session exists, so mount them on public paths.
 
 ---
 
