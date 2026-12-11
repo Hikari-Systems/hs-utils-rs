@@ -1,6 +1,6 @@
 [package]
 name = "hs-utils"
-version = "0.47.1"
+version = "0.48.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Shared foundation for Rust backend services: config loading, Postgres, actix-web/axum servers and middleware, login sessions, OpenTelemetry traces and metrics, traced HTTP client."
@@ -16,6 +16,13 @@ include = ["src/**/*", "Cargo.toml", "README.md", "LICENSE"]
 all-features = true
 
 [features]
+# `healthcheck::check_subcommand`: the `<binary> healthcheck` probe a container
+# HEALTHCHECK runs. Standard library only; opt-in since v0.48.0.
+healthcheck = []
+# `genai::GenAiCall`: a span, a log line and the `gen_ai.*` metrics per
+# generative-AI call. Needs nothing beyond `tracing`; the span and metrics need
+# `otel` as well. Opt-in since v0.48.0.
+genai = []
 db = ["dep:sqlx", "dep:log"]
 # Generic realtime pub/sub backplane (EventBus<E> + Postgres LISTEN/NOTIFY +
 # in-memory fallback). Needs a Postgres pool (db) and the Tokio runtime for the

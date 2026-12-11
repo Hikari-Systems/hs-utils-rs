@@ -122,6 +122,12 @@ pub(crate) const HTTP_CLIENT_SPAN: &str = "http.client";
 /// Span name of any other outbound call made through [`client_span`].
 pub(crate) const CLIENT_SPAN: &str = "client";
 
+/// Name of every GenAI span (`genai::GenAiCall`); the span-metrics layer keys
+/// on it. It must match the literal in `GenAiCall::start` (a span name has to
+/// be a literal). Here rather than in `genai` so `otel` builds without it.
+#[cfg_attr(not(feature = "otel"), allow(dead_code))]
+pub(crate) const GENAI_SPAN: &str = "gen_ai";
+
 /// Systems whose calls are database calls in the semantic conventions, so
 /// they also get `db.system.name` / `db.operation.name`.
 const DB_SYSTEMS: &[&str] = &["redis", "postgresql"];

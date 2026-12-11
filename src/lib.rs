@@ -1,14 +1,19 @@
 pub mod config;
-pub mod healthcheck;
 pub mod logging;
+
+// The container `HEALTHCHECK` probe. Stdlib only, but opt-in like everything
+// a service may not use.
+#[cfg(feature = "healthcheck")]
+pub mod healthcheck;
 
 // Span builders for outbound calls (HTTP, redis, Postgres locks and pub/sub, or a
 // service's own SMTP). Plain `tracing`, so always on; `otel` exports them.
 pub mod telemetry;
 
 // One span, log line and metric set per generative-AI call (tokens, TTFT,
-// throughput, model and provider). Callable in every build; the span is
-// emitted only with `otel` (see `telemetry::EMIT_SPANS`).
+// throughput, model and provider). Its span is emitted only with `otel` too
+// (see `telemetry::EMIT_SPANS`).
+#[cfg(feature = "genai")]
 pub mod genai;
 
 #[cfg(feature = "http-client")]

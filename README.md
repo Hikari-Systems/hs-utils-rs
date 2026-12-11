@@ -6,14 +6,14 @@ actix-web and axum middleware, browser OAuth2 login over Ory Kratos/Hydra with s
 stores, MCP (Model Context Protocol) resource-server auth, cross-replica locks and pub/sub, and a
 toolkit for async-graphql controllers.
 
-Everything beyond config, logging, the healthcheck and the span helpers is behind a cargo
-feature, so a service compiles only what it uses.
+Everything beyond config, logging and the span helpers is behind a cargo feature, so a service
+compiles only what it uses.
 
 ## Install
 
 ```toml
 [dependencies]
-hs-utils = { version = "0.47", features = ["db", "web", "otel-actix"] }
+hs-utils = { version = "0.48", features = ["healthcheck", "db", "web", "otel-actix"] }
 ```
 
 Published on [crates.io](https://crates.io/crates/hs-utils) from v0.47.0; API docs are on
@@ -25,7 +25,9 @@ including for versions before v0.47.0. Don't depend on a path or a branch in any
 
 | Feature | Gives you | Implies |
 |---|---|---|
-| *(always on)* | `config`, `logging`, `healthcheck`, `telemetry`, `genai` | |
+| *(no feature needed)* | `config`, `logging`, `telemetry` | |
+| `healthcheck` | `healthcheck`: the `<binary> healthcheck` probe for a container `HEALTHCHECK` | |
+| `genai` | `genai::GenAiCall`: a log line per generative-AI call, plus its span and metrics with `otel` | |
 | `db` | `db`: `build_pool`, `build_lazy_pool` (sqlx/Postgres) | |
 | `web` | `middleware` (timing, API key, forwarded headers) and `server::run` for actix-web | |
 | `http-client` | `http_client::send` and `SendTraced`: reqwest 0.12 with a client span and `traceparent` | |
@@ -52,6 +54,12 @@ including for versions before v0.47.0. Don't depend on a path or a branch in any
 | `avatar-hook` | `avatar_hook`: a Kratos post-flow webhook that stores a provider avatar via an image service | `http-client` |
 
 Cargo.toml has a comment on each feature saying why it exists and what it pulls in.
+
+`telemetry` and `otel` are two halves of one thing. `telemetry` is the recording API the crate's own
+modules and your code call (`client_span`, `record_error`, gauges and counters). It is always compiled
+and needs only `tracing`: without `otel` its spans are `Span::none()` and its metrics are dropped, at
+next to no cost, so no call site needs a `#[cfg]`. `otel` is the exporter behind it (OTLP, the
+OpenTelemetry SDK, the server layers), and it is the heavy dependency set you opt into.
 
 ## A service's `main`
 
@@ -158,7 +166,7 @@ default 1000, `0` turns it off). `ssl` is `{ enabled, verify, caCertFile }`: ena
 is `VerifyFull`, enabled and unverified is `Require`, otherwise `Prefer`. With `otel`, the pool
 reports its connection counts as metrics.
 
-### `healthcheck`
+### `healthcheck` (feature `healthcheck`)
 
 A stdlib-only HTTP probe for a container `HEALTHCHECK`, so the image needs no curl. Call
 `check_subcommand(default_port)` first thing in `main`. It does nothing unless the first argument
@@ -213,7 +221,7 @@ Also: `level`, `metricsEnabled`, `metricsIntervalSecs`, `processMetrics`, `metri
 `apiKeyRequired` (set it false for an OpenTelemetry Collector that holds the key itself).
 [`examples/otel-collector`](examples/otel-collector) has a Collector config.
 
-### `telemetry`, `http_client` and `genai`
+### `telemetry`, `http_client` and `genai` (features `http-client`, `genai`)
 
 - `telemetry::client_span(system, operation, peer)` with `record_error` / `record_outcome` gives
   your own outbound calls (SMTP, say) the same client span the crate's calls get. Name the

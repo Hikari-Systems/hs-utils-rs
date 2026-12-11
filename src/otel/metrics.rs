@@ -39,8 +39,7 @@ use tracing::span;
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 
-use crate::genai::GENAI_SPAN;
-use crate::telemetry::{GaugeSource, Sample, CLIENT_SPAN, HTTP_CLIENT_SPAN, SERVER_SPAN};
+use crate::telemetry::{GaugeSource, Sample, CLIENT_SPAN, GENAI_SPAN, HTTP_CLIENT_SPAN, SERVER_SPAN};
 
 /// Instrumentation scope of everything this crate reports.
 pub(crate) const SCOPE: &str = "hs-utils";
@@ -851,6 +850,7 @@ pub(crate) mod tests {
     /// streamed) and a throughput, all labelled by provider, model, task and
     /// stream; a failed call carries `error.type` and no tokens.
     #[test]
+    #[cfg(feature = "genai")]
     fn genai_calls_become_token_and_latency_metrics() {
         use crate::genai::{operation, provider, GenAiCall, Usage};
         let (provider_, exporter) = provider();
@@ -886,6 +886,7 @@ pub(crate) mod tests {
 
     /// A reported cost sums into `hs.gen_ai.client.cost`, by task and model.
     #[test]
+    #[cfg(feature = "genai")]
     fn genai_cost_sums_into_a_counter() {
         use crate::genai::{operation, provider, GenAiCall, Usage};
         let (provider_, exporter) = provider();

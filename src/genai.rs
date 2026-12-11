@@ -66,11 +66,6 @@ use std::time::{Duration, Instant};
 use tracing::field::Empty;
 use tracing::Span;
 
-/// Name of every GenAI span; the span-metrics layer keys on it. It must match
-/// the literal in [`GenAiCall::start`] (a span name has to be a literal).
-#[cfg_attr(not(feature = "otel"), allow(dead_code))]
-pub(crate) const GENAI_SPAN: &str = "gen_ai";
-
 /// `gen_ai.provider.name` values (the semantic conventions' list, plus the
 /// providers this estate also calls).
 pub mod provider {

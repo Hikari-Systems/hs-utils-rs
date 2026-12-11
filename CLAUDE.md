@@ -27,13 +27,13 @@ src/
                      deep_merge, resolve_secrets, normalize_to_strings,
                      and all deser_*_or_str deserializers
   db.rs            — DbConfig, DbSslConfig structs + build_pool()
-  healthcheck.rs   — run() and check_subcommand()
+  healthcheck.rs   — feature `healthcheck`: run() and check_subcommand()
   logging.rs       — init()
   middleware.rs    — timing(), ApiKey middleware, forwarded_for(), ForwardedInfo
   server.rs        — run() wrapping HttpServer
   session_store.rs — build_session_store(): the session store, plus locks() / event_bus() on its database
   lock.rs          — LockManager / LockGuard: named locks (Postgres advisory, or in-process)
-  genai.rs         — GenAiCall (span + log line per GenAI call: tokens, cost, TTFT, throughput,
+  genai.rs         — feature `genai`: GenAiCall (span + log line per GenAI call: tokens, cost, TTFT, throughput,
                      model, provider, task); the metrics layer turns it into gen_ai.client.* metrics
   telemetry.rs     — always on: client_span / record_outcome / record_error / record_failure, query redaction, and the
                      metrics facade (count, up_down, register_gauges) the feature-gated modules call
@@ -63,6 +63,19 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 ---
 
 ## Migrating consumers
+
+### v0.48.0 — `healthcheck` and `genai` are features
+
+**Compile break from v0.47.1: add `"healthcheck"` to the features of every service that calls
+`hs_utils::healthcheck`, and `"genai"` to every one that uses `hs_utils::genai`.** Without them the build
+fails with `could not find `healthcheck` in `hs_utils`` (or `genai`). Nothing else changes: both modules
+are as they were, and neither feature adds a dependency.
+
+Not shown by the compiler:
+- `otel`'s GenAI metrics (`gen_ai.client.operation.duration`, `gen_ai.client.token.usage`, …) need no
+  feature of their own: the span-metrics layer recognises the `gen_ai` span whether or not `genai` is
+  compiled in. A service gets them only by calling `GenAiCall`, which needs `genai`.
+- `default-features = false` makes no difference: hs-utils has no default features.
 
 ### v0.47.1 — README rewritten
 
