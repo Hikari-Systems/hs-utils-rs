@@ -64,6 +64,25 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
+### v0.49.0 — shared `ServerConfig`, `LogConfig` and `BoltConfig`
+
+**Drop-in from v0.48.0: bump the version; nothing to change.** New, opt-in, always compiled (no feature):
+`hs_utils::config::{ServerConfig, LogConfig, BoltConfig}`, to replace the copies each service declared.
+
+- `ServerConfig { port, api_key }`: `port` defaults to 3000; `apiKey` defaults to empty. Bind the listener to
+  `cfg.server.port` and pass `cfg.server.api_key` to `middleware::ApiKey`.
+- `LogConfig { level }`: `level` defaults to `"info"`.
+- `BoltConfig { tls, host, port, username, password, graph_name }` (`graphName`): `port` defaults to 7687,
+  the rest to empty / off.
+
+Not shown by the compiler, when a service swaps its own copy for these:
+- A copy that required `server.port` or `log.level` now gets 3000 / `"info"` when the key is missing,
+  instead of failing at startup.
+- A copy whose `BoltConfig` defaulted `graphName` (or a port other than 7687) loses that default: keep the
+  value in the service's `config.json`.
+- A service that read its key from `auth.apiKey` reads `server.apiKey` once it uses `ServerConfig`: rename
+  the key (`auth__apiKey` → `server__apiKey`) in its deployment.
+
 ### v0.48.0 — `healthcheck` and `genai` are features
 
 **Compile break from v0.47.1: add `"healthcheck"` to the features of every service that calls

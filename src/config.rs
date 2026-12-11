@@ -53,6 +53,100 @@ pub struct DataServiceConfig {
     pub api_key: String,
 }
 
+// ── Service blocks ───────────────────────────────────────────────────────────
+// The `server`, `log` and `graphdb.bolt` blocks every service had its own copy of.
+
+/// The `server` block: the port to listen on and the API key callers must send.
+///
+/// ```json
+/// { "server": { "port": 3000, "apiKey": "[SECRET]:/run/secrets/my-service-api-key" } }
+/// ```
+///
+/// `port` defaults to 3000; the service must bind its listener to this value.
+/// `apiKey` is what [`crate::middleware::ApiKey`] checks `X-Api-Key` against (feature `web`);
+/// empty (the default) lets every request through, with a warning at startup.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerConfig {
+    #[serde(default = "default_server_port", deserialize_with = "deser_u16_or_str")]
+    pub port: u16,
+    #[serde(default)]
+    pub api_key: String,
+}
+
+fn default_server_port() -> u16 {
+    3000
+}
+
+impl Default for ServerConfig {
+    /// Port 3000 and no API key: the same as an empty `server` block.
+    fn default() -> Self {
+        Self { port: default_server_port(), api_key: String::new() }
+    }
+}
+
+/// The `log` block: the level filter for [`crate::logging::init`] or `otel::init`
+/// (`"info"`, `"debug"`, `"warn,sqlx=error"`). Defaults to `"info"`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LogConfig {
+    #[serde(default = "default_log_level")]
+    pub level: String,
+}
+
+fn default_log_level() -> String {
+    "info".to_string()
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self { level: default_log_level() }
+    }
+}
+
+/// A Bolt (Neo4j protocol) graph connection, e.g. to slater: conventionally the
+/// `graphdb.bolt` block.
+///
+/// ```json
+/// { "graphdb": { "bolt": { "host": "slater-graph", "port": 7687, "graphName": "my_graph",
+///                          "username": "my-service", "password": "[SECRET]:/run/secrets/x" } } }
+/// ```
+///
+/// Every field has a default (port 7687, everything else empty or off) so the block can be
+/// left out where the graph isn't used; set `host` and `graphName` where it is.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoltConfig {
+    #[serde(default, deserialize_with = "deser_bool_or_str")]
+    pub tls: bool,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "default_bolt_port", deserialize_with = "deser_u16_or_str")]
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub graph_name: String,
+}
+
+fn default_bolt_port() -> u16 {
+    7687
+}
+
+impl Default for BoltConfig {
+    fn default() -> Self {
+        Self {
+            tls: false,
+            host: String::new(),
+            port: default_bolt_port(),
+            username: String::new(),
+            password: String::new(),
+            graph_name: String::new(),
+        }
+    }
+}
+
 // ── Value tree helpers ───────────────────────────────────────────────────────
 
 /// Recursively converts all non-null leaf values in a `serde_json::Value`
@@ -851,4 +945,28 @@ pub struct SessionConfig {
     /// never falling back to another store; session requests fail until then.
     #[serde(default, deserialize_with = "deser_opt_bool_or_str")]
     pub required_at_boot: Option<bool>,
+
+}
+
+#[cfg(test)]
+mod service_block_tests {
+    use super::*;
+
+    #[test]
+    fn service_blocks_read_strings_and_numbers_and_default_the_rest() {
+        let v = serde_json::json!({
+            "server": { "port": "3101", "apiKey": "k" },
+            "bolt": { "port": "7688", "tls": "true", "graphName": "g" }
+        });
+        let server: ServerConfig = serde_json::from_value(v["server"].clone()).unwrap();
+        assert_eq!((server.port, server.api_key.as_str()), (3101, "k"));
+        let server: ServerConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!((server.port, server.api_key.as_str()), (3000, ""));
+        let log: LogConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(log.level, "info");
+        let bolt: BoltConfig = serde_json::from_value(v["bolt"].clone()).unwrap();
+        assert_eq!((bolt.port, bolt.tls, bolt.graph_name.as_str(), bolt.host.as_str()), (7688, true, "g", ""));
+        let bolt: BoltConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(bolt.port, 7687);
+    }
 }

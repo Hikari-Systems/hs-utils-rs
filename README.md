@@ -13,7 +13,7 @@ compiles only what it uses.
 
 ```toml
 [dependencies]
-hs-utils = { version = "0.48", features = ["healthcheck", "db", "web", "otel-actix"] }
+hs-utils = { version = "0.49", features = ["healthcheck", "db", "web", "otel-actix"] }
 ```
 
 Published on [crates.io](https://crates.io/crates/hs-utils) from v0.47.0; API docs are on
@@ -71,12 +71,13 @@ use serde::Deserialize;
 
 #[derive(Deserialize, Clone)]
 struct AppConfig {
-    server: ServerConfig,
-    log: LogConfig,
+    #[serde(default)]
+    server: hs_utils::config::ServerConfig,
+    #[serde(default)]
+    log: hs_utils::config::LogConfig,
     db: hs_utils::db::DbConfig,
     otel: hs_utils::otel::OtelConfig,
 }
-// ServerConfig { port: u16, api_key: Option<String> }, LogConfig { level: String }, ...
 
 fn load() -> anyhow::Result<AppConfig> {
     Ok(serde_json::from_value(hs_utils::config::load_layered_value()?)?)
@@ -90,7 +91,7 @@ async fn main() -> anyhow::Result<()> {
     let cfg = load()?;
     let _otel = hs_utils::otel::init(&cfg.log.level, &cfg.otel)?; // or hs_utils::logging::init
     let pool = hs_utils::db::build_pool(&cfg.db).await?;
-    let api_key = cfg.server.api_key.clone().unwrap_or_default();
+    let api_key = cfg.server.api_key.clone();
 
     hs_utils::server::run(cfg.server.port, move || {
         App::new()
@@ -146,9 +147,13 @@ Deserialisers: `deser_bool_or_str`, `deser_u8_or_str`, `deser_u16_or_str`, `dese
 The pieces are public for services that assemble config themselves: `load_layered_from`,
 `deep_merge`, `apply_env_overrides`, `prepare_config`, `resolve_secrets`, `normalize_to_strings`.
 
-Shared config types: `DbConfig` / `DbSslConfig` (also re-exported from `db`), `DataServiceConfig`
-(`{ url, apiKey }` for a downstream service), and `SessionConfig` / `SessionRedisConfig` for the
-browser-session store.
+Shared config types:
+- `ServerConfig` (`port`, default 3000; `apiKey`, for `middleware::ApiKey`) and `LogConfig` (`level`,
+  default `info`): the `server` and `log` blocks every service has.
+- `BoltConfig` (`host`, `port` default 7687, `tls`, `username`, `password`, `graphName`): a Bolt graph
+  connection.
+- `DbConfig` / `DbSslConfig` (also re-exported from `db`), `DataServiceConfig` (`{ url, apiKey }` for a
+  downstream service), and `SessionConfig` / `SessionRedisConfig` for the browser-session store.
 
 Don't use the `config` crate for these files: it lowercases keys, which breaks camelCase fields.
 
