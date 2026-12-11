@@ -102,8 +102,8 @@ pub fn forwarded_for(req: &ServiceRequest, x_prefix: &str) -> ForwardedInfo {
 
 /// Actix-web middleware that validates the `X-Api-Key` request header.
 ///
-/// - If the key is an empty string, the middleware allows all requests and
-///   logs a warning (matches the TS behaviour for unconfigured deployments).
+/// - If the key is an empty string, the middleware allows all requests. It logs
+///   one warning per process when the server starts, not one per request.
 /// - Otherwise, requests without a matching `X-Api-Key` header receive
 ///   `401 Unauthorized`.
 ///
@@ -132,6 +132,14 @@ where
     type Future = Ready<Result<Self::Transform, Self::InitError>>;
 
     fn new_transform(&self, service: S) -> Self::Future {
+        // Runs once per worker; warn once per process. Per request, an unconfigured
+        // key flooded the log (and, with `otel`, the trace store) on a busy service.
+        static WARN_UNCONFIGURED: std::sync::Once = std::sync::Once::new();
+        if self.0.is_empty() {
+            WARN_UNCONFIGURED.call_once(|| {
+                tracing::warn!("server.apiKey not configured — all requests permitted");
+            });
+        }
         ready(Ok(ApiKeyMiddleware {
             service: Rc::new(service),
             key: self.0.clone(),
@@ -156,7 +164,6 @@ where
 
         Box::pin(async move {
             if key.is_empty() {
-                tracing::warn!("server.apiKey not configured — all requests permitted");
                 return service.call(req).await.map(|r| r.map_into_left_body());
             }
 
@@ -174,5 +181,32 @@ where
                 Ok(ServiceResponse::new(req, resp).map_into_right_body())
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod api_key_tests {
+    use super::*;
+    use actix_web::{test, web, App, HttpResponse};
+
+    async fn status(key: &str, header: Option<&str>) -> u16 {
+        let app = test::init_service(
+            App::new().wrap(ApiKey(key.to_string())).route("/x", web::get().to(HttpResponse::Ok)),
+        )
+        .await;
+        let mut req = test::TestRequest::get().uri("/x");
+        if let Some(h) = header {
+            req = req.insert_header(("X-Api-Key", h));
+        }
+        test::call_service(&app, req.to_request()).await.status().as_u16()
+    }
+
+    #[actix_web::test]
+    async fn an_empty_key_lets_requests_through_and_a_set_key_is_enforced() {
+        assert_eq!(status("", None).await, 200);
+        assert_eq!(status("", None).await, 200);
+        assert_eq!(status("k", Some("k")).await, 200);
+        assert_eq!(status("k", Some("wrong")).await, 401);
+        assert_eq!(status("k", None).await, 401);
     }
 }

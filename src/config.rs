@@ -64,7 +64,7 @@ pub struct DataServiceConfig {
 ///
 /// `port` defaults to 3000; the service must bind its listener to this value.
 /// `apiKey` is what [`crate::middleware::ApiKey`] checks `X-Api-Key` against (feature `web`);
-/// empty (the default) lets every request through, with a warning at startup.
+/// empty (the default) lets every request through, with one warning when the server starts.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerConfig {

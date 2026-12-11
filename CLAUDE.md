@@ -64,6 +64,15 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
+### v0.49.1 — an unconfigured API key warns once, not on every request
+
+**Drop-in from v0.49.0: bump the version; nothing to change.**
+
+Not shown by the compiler:
+- `middleware::ApiKey("")` logged `server.apiKey not configured — all requests permitted` at WARN on every
+  request (and, with `otel`, exported it as an event on every request span). It now logs it once per process,
+  when the server starts. Behaviour is unchanged: an empty key still lets every request through.
+
 ### v0.49.0 — shared `ServerConfig`, `LogConfig` and `BoltConfig`
 
 **Drop-in from v0.48.0: bump the version; nothing to change.** New, opt-in, always compiled (no feature):

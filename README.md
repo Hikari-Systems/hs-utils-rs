@@ -240,7 +240,7 @@ Also: `level`, `metricsEnabled`, `metricsIntervalSecs`, `processMetrics`, `metri
 
 - `middleware::timing()`: a request logger writing `METHOD /path → STATUS (X ms)`.
 - `middleware::ApiKey(key)`: requires a matching `X-Api-Key` header and returns 401 otherwise. An
-  empty key lets every request through and logs a warning.
+  empty key lets every request through, with one warning when the server starts.
 - `middleware::forwarded_for(req, prefix)`: the external base and full URL from
   `X-Forwarded-Proto/Port/Host`, falling back to the request itself.
 - `server::run(port, factory)`: binds `0.0.0.0:port` and runs the app, so startup and shutdown

@@ -1,6 +1,6 @@
 [package]
 name = "hs-utils"
-version = "0.49.0"
+version = "0.49.1"
 edition = "2021"
 license = "Apache-2.0"
 description = "Shared foundation for Rust backend services: config loading, Postgres, actix-web/axum servers and middleware, login sessions, OpenTelemetry traces and metrics, traced HTTP client."
