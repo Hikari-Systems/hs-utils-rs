@@ -244,7 +244,7 @@ Also: `level`, `metricsEnabled`, `metricsIntervalSecs`, `processMetrics`, `metri
   empty key lets every request through, with one warning when the server starts.
 - `middleware_axum::ApiKeyLayer::new(key)` (feature `web-axum`): the same check as a tower layer
   for axum controllers and MCP servers. It wraps the whole router and always lets
-  `/healthcheck` through.
+  `/healthcheck` through; `.allow_path(path)` adds a route that checks its own credential.
 - `middleware::forwarded_for(req, prefix)`: the external base and full URL from
   `X-Forwarded-Proto/Port/Host`, falling back to the request itself.
 - `server::run(port, factory)`: binds `0.0.0.0:port` and runs the app, so startup and shutdown

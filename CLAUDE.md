@@ -74,6 +74,8 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
   otherwise a missing or wrong `X-Api-Key` gets 401 `Unauthorized: invalid API key`.
 - It is meant for a whole axum router, so `GET /healthcheck` is always let through
   (`middleware_axum::HEALTHCHECK_PATH`). Read the key from `server.apiKey` (`config::ServerConfig`).
+- `.allow_path("/exact/path")` lets one more path through, for a route with its own credential
+  (the Kratos post-flow webhook sends `X-Webhook-Key` and can't add a second header).
 
 Not shown by the compiler:
 - With a key set, every other path, unknown ones included, answers 401 before routing, not 404.

@@ -17,6 +17,7 @@ use axum::body::Body;
 use axum::http::{Request, Response, StatusCode};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use tower::{Layer, Service};
 
@@ -34,6 +35,7 @@ pub const HEALTHCHECK_PATH: &str = "/healthcheck";
 #[derive(Clone)]
 pub struct ApiKeyLayer {
     key: String,
+    allowed_paths: Arc<Vec<String>>,
 }
 
 impl ApiKeyLayer {
@@ -45,7 +47,15 @@ impl ApiKeyLayer {
                 tracing::warn!("server.apiKey not configured — all requests permitted");
             });
         }
-        Self { key }
+        Self { key, allowed_paths: Arc::new(vec![HEALTHCHECK_PATH.to_string()]) }
+    }
+
+    /// Let one more exact path through without a key: only for a route that
+    /// checks its own credential, such as a webhook whose sender can't add
+    /// `X-Api-Key` (Kratos sends a single auth header, its own).
+    pub fn allow_path(mut self, path: impl Into<String>) -> Self {
+        Arc::make_mut(&mut self.allowed_paths).push(path.into());
+        self
     }
 }
 
@@ -53,7 +63,7 @@ impl<S> Layer<S> for ApiKeyLayer {
     type Service = ApiKeyService<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
-        ApiKeyService { inner, key: self.key.clone() }
+        ApiKeyService { inner, key: self.key.clone(), allowed_paths: Arc::clone(&self.allowed_paths) }
     }
 }
 
@@ -62,6 +72,7 @@ impl<S> Layer<S> for ApiKeyLayer {
 pub struct ApiKeyService<S> {
     inner: S,
     key: String,
+    allowed_paths: Arc<Vec<String>>,
 }
 
 type BoxFuture<T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send>>;
@@ -81,7 +92,7 @@ where
 
     fn call(&mut self, req: Request<B>) -> Self::Future {
         let allowed = self.key.is_empty()
-            || req.uri().path() == HEALTHCHECK_PATH
+            || self.allowed_paths.iter().any(|p| p == req.uri().path())
             || req.headers().get("X-Api-Key").and_then(|v| v.to_str().ok()) == Some(self.key.as_str());
         if allowed {
             Box::pin(self.inner.call(req))
@@ -130,6 +141,17 @@ mod tests {
         // Unknown paths are refused before routing, so a caller without the key
         // can't map the router from its 404s.
         assert_eq!(status(app("s3cret"), "/nope", None).await, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn an_allowed_path_needs_no_key_and_others_still_do() {
+        let app = Router::new()
+            .route("/api/hooks/post-flow", get(|| async { "hook" }))
+            .route("/mcp", get(|| async { "mcp" }))
+            .layer(ApiKeyLayer::new("s3cret").allow_path("/api/hooks/post-flow"));
+        assert_eq!(status(app.clone(), "/api/hooks/post-flow", None).await, StatusCode::OK);
+        assert_eq!(status(app.clone(), "/healthcheck", None).await, StatusCode::NOT_FOUND);
+        assert_eq!(status(app, "/mcp", None).await, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
