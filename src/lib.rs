@@ -34,6 +34,9 @@ pub mod middleware;
 #[cfg(feature = "web")]
 pub mod server;
 
+#[cfg(feature = "web-axum")]
+pub mod middleware_axum;
+
 #[cfg(feature = "mcp-auth")]
 pub mod mcp_auth;
 

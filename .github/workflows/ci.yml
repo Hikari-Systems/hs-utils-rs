@@ -49,7 +49,7 @@ jobs:
           for f in "otel,http-client" http-client web otel-actix otel-axum db pubsub lock-postgres \
                    web-login web-login-postgres web-login-redis mcp-resource-server mcp-session-store \
                    mcp-auth-actix mcp-auth-axum controller controller-payments avatar-hook consent-bridge \
-                   healthcheck genai "genai,otel"; do
+                   healthcheck genai "genai,otel" web-axum; do
             echo "::group::--features $f"; cargo check --locked --features "$f"; echo "::endgroup::"
           done
           cargo check --locked --no-default-features

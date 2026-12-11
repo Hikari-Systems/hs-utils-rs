@@ -1,6 +1,6 @@
 [package]
 name = "hs-utils"
-version = "0.49.1"
+version = "0.50.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Shared foundation for Rust backend services: config loading, Postgres, actix-web/axum servers and middleware, login sessions, OpenTelemetry traces and metrics, traced HTTP client."
@@ -48,6 +48,9 @@ pubsub-axum = ["pubsub", "dep:axum", "dep:tokio-stream"]
 # when the far end sends no Content-Length (see http_client::send_with).
 http-client = ["dep:reqwest", "dep:http", "dep:http-body", "dep:bytes"]
 web = ["dep:actix-web", "dep:actix-service", "dep:actix-http", "dep:futures-util"]
+# `middleware_axum::ApiKeyLayer`: the X-Api-Key check for axum services
+# (controllers, MCP servers), the twin of `middleware::ApiKey` under `web`.
+web-axum = ["dep:axum", "dep:tower"]
 # Framework-free RFC 7591 DCR proxy primitives. Pick an adapter feature below
 # to wire it into your HTTP framework of choice.
 mcp-auth = ["http-client"]
@@ -227,6 +230,8 @@ tracing-opentelemetry = { version = "0.33", default-features = false, features =
 # construction inside the exporter fails at runtime.
 reqwest13 = { package = "reqwest", version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
+# `Layer`/`Service` for `middleware_axum` (axum already pulls it in).
+tower = { version = "0.5", default-features = false, optional = true }
 tower-http = { version = "0.6", default-features = false, features = ["trace"], optional = true }
 http = { version = "1", optional = true }
 http-body = { version = "1", optional = true }

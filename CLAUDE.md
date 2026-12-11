@@ -30,6 +30,7 @@ src/
   healthcheck.rs   — feature `healthcheck`: run() and check_subcommand()
   logging.rs       — init()
   middleware.rs    — timing(), ApiKey middleware, forwarded_for(), ForwardedInfo
+  middleware_axum.rs — ApiKeyLayer: the X-Api-Key check for axum (feature web-axum)
   server.rs        — run() wrapping HttpServer
   session_store.rs — build_session_store(): the session store, plus locks() / event_bus() on its database
   lock.rs          — LockManager / LockGuard: named locks (Postgres advisory, or in-process)
@@ -63,6 +64,20 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 ---
 
 ## Migrating consumers
+
+### v0.50.0 — `ApiKeyLayer`: the X-Api-Key check for axum services
+
+**Drop-in from v0.49.1: bump the version; nothing to change.**
+
+- New feature `web-axum` with `middleware_axum::ApiKeyLayer::new(key)`, a tower layer with the same
+  rules as `middleware::ApiKey`: an empty key lets everything through (one warning per process),
+  otherwise a missing or wrong `X-Api-Key` gets 401 `Unauthorized: invalid API key`.
+- It is meant for a whole axum router, so `GET /healthcheck` is always let through
+  (`middleware_axum::HEALTHCHECK_PATH`). Read the key from `server.apiKey` (`config::ServerConfig`).
+
+Not shown by the compiler:
+- With a key set, every other path, unknown ones included, answers 401 before routing, not 404.
+- Put the layer last (outermost) so it also covers nested services and fallbacks.
 
 ### v0.49.1 — an unconfigured API key warns once, not on every request
 

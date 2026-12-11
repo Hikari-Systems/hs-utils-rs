@@ -30,6 +30,7 @@ including for versions before v0.47.0. Don't depend on a path or a branch in any
 | `genai` | `genai::GenAiCall`: a log line per generative-AI call, plus its span and metrics with `otel` | |
 | `db` | `db`: `build_pool`, `build_lazy_pool` (sqlx/Postgres) | |
 | `web` | `middleware` (timing, API key, forwarded headers) and `server::run` for actix-web | |
+| `web-axum` | `middleware_axum::ApiKeyLayer`, the same API-key check for axum services | |
 | `http-client` | `http_client::send` and `SendTraced`: reqwest 0.12 with a client span and `traceparent` | |
 | `otel` | `otel::init`: OTLP traces and metrics behind the `tracing` macros | |
 | `otel-actix` | `otel::actix_trace()` server middleware | `otel`, `web` |
@@ -241,6 +242,9 @@ Also: `level`, `metricsEnabled`, `metricsIntervalSecs`, `processMetrics`, `metri
 - `middleware::timing()`: a request logger writing `METHOD /path → STATUS (X ms)`.
 - `middleware::ApiKey(key)`: requires a matching `X-Api-Key` header and returns 401 otherwise. An
   empty key lets every request through, with one warning when the server starts.
+- `middleware_axum::ApiKeyLayer::new(key)` (feature `web-axum`): the same check as a tower layer
+  for axum controllers and MCP servers. It wraps the whole router and always lets
+  `/healthcheck` through.
 - `middleware::forwarded_for(req, prefix)`: the external base and full URL from
   `X-Forwarded-Proto/Port/Host`, falling back to the request itself.
 - `server::run(port, factory)`: binds `0.0.0.0:port` and runs the app, so startup and shutdown

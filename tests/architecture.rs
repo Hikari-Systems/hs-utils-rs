@@ -98,6 +98,7 @@ mod feature_confinement {
             "src/mcp_auth/dcr_axum.rs",
             "src/mcp_resource_server/**",
             "src/otel/axum_layer.rs",
+            "src/middleware_axum.rs",
         ];
         confined("axum", &edge);
         confined("tower_http", &edge);
@@ -157,6 +158,7 @@ mod layering {
         "src/db.rs",
         "src/server.rs",
         "src/middleware.rs",
+        "src/middleware_axum.rs",
         "src/avatar_hook.rs",
         "src/hydra_bridge.rs",
         "src/mcp_auth/**",
