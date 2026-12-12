@@ -236,6 +236,12 @@ Also: `level`, `metricsEnabled`, `metricsIntervalSecs`, `processMetrics`, `metri
   request with a client span, a redacted URL and, with `otel`, an outbound `traceparent`.
 - `genai::GenAiCall` records one span, log line and set of metrics per generative-AI call: tokens,
   time to first chunk, throughput, model and provider.
+- `genai::record_completed(&Reported, &Usage)` records a call another process made and reported
+  afterwards (a worker's model turn, posted to its controller): the same span, log line and token
+  metrics, exported at the reporter's start time and duration. Its duration counts only when the
+  reporter measured one.
+- `telemetry::set_span_times(&span, start, end)` exports any span with the times you give it, for
+  work this process learnt of afterwards, such as a job reported when it finished.
 
 ### `middleware` and `server` (feature `web`, actix-web)
 

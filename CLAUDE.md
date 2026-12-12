@@ -35,8 +35,9 @@ src/
   session_store.rs — build_session_store(): the session store, plus locks() / event_bus() on its database
   lock.rs          — LockManager / LockGuard: named locks (Postgres advisory, or in-process)
   genai.rs         — feature `genai`: GenAiCall (span + log line per GenAI call: tokens, cost, TTFT, throughput,
-                     model, provider, task); the metrics layer turns it into gen_ai.client.* metrics
-  telemetry.rs     — always on: client_span / record_outcome / record_error / record_failure, query redaction, and the
+                     model, provider, task); record_completed for a call made elsewhere and reported; the metrics
+                     layer turns both into gen_ai.client.* metrics
+  telemetry.rs     — always on: client_span / record_outcome / record_error / record_failure / set_span_times, query redaction, and the
                      metrics facade (count, up_down, register_gauges) the feature-gated modules call
   http_client.rs   — send() / SendTraced / TraceOptions: reqwest 0.12 in a client span (a level, a
                      recorded path), + traceparent with `otel`
@@ -44,6 +45,7 @@ src/
   otel/            — feature `otel`: init() (traces + metrics + per-layer filters, QuietLayer), propagation;
     metrics.rs       instruments, the gauge CATALOG, and the span → metrics layer
     procfs.rs        /proc/self and cgroup v2 readers (CPU, memory, I/O, PSI pressure)
+    span_times.rs    SpanTimes: the export processor that applies telemetry::set_span_times
     http_span.rs     the server span both framework layers build
     axum_layer.rs    axum_trace_layer()  (otel-axum)
     actix_layer.rs   actix_trace()       (otel-actix)
@@ -64,6 +66,44 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 ---
 
 ## Migrating consumers
+
+### v0.51.0 — reported GenAI calls and spans with given times
+
+**Drop-in from v0.50.0: bump the version; nothing to change.** New, opt-in, for a process that records
+work another one did and reported afterwards (a controller recording its workers' model calls and jobs):
+
+- **`genai::record_completed(&Reported, &Usage)`** (feature `genai`). `Reported::new(operation, provider,
+  model, task, started_at)`, then optionally `streaming`, `duration`, `first_chunk`, `error_type` and
+  `result`. It produces the same `gen_ai` span (a child of the current span) and the same metrics as a
+  `GenAiCall`, plus `hs.gen_ai.reported = true` on the span. The span is exported from `started_at` to
+  `started_at + duration`, or as an instant when no duration was reported. Usage is recorded even for a
+  failed call, because a reported failure can still have spent tokens. Log line: `gen_ai call reported`
+  (INFO), or `gen_ai call failed` (WARN) with `hs.gen_ai.reported = true`.
+- **`telemetry::set_span_times(&span, start, end)`**, also `otel::set_span_times`. Exports any span with
+  the given times, e.g. a job span covering claim to finish, built when the job is reported. Without
+  `otel`, or on a disabled span, it does nothing.
+- How it works: tracing-opentelemetry can't set a span's start time, so `set_span_times` writes two
+  attributes (`hs.span.start_time_unix_nano`, `hs.span.end_time_unix_nano`). `init` now wraps its batch
+  span processor in `otel::span_times::SpanTimes`, which moves those values into the exported span's
+  start and end and removes the two attributes. A span without them passes through unchanged.
+
+Not shown by the compiler:
+- **Events on a span with given times are moved to its end.** Log lines recorded on such a span happen
+  now, after the reported end, so their timestamps are moved to the end. Child spans keep their own
+  times; give each its own times with `set_span_times` or `record_completed`.
+- **Duration metrics still measure the span's life in this process.** `set_span_times` changes only the
+  export. A `client_span` given other times still records its own (short) lifetime in
+  `hs.client.operation.duration`, so give times only to spans whose duration metric doesn't matter,
+  or to `gen_ai` spans via `record_completed`.
+- **`gen_ai.client.operation.duration` skips a reported call that has no duration,** instead of falling
+  back to the span's lifetime. `hs.gen_ai.client.output_throughput` and `time_to_first_chunk` are
+  recorded only when `duration` (and, for TTFT, `streaming` plus `first_chunk`) are reported. Token
+  and cost metrics are labelled exactly like a live call's: `hs.gen_ai.reported` is a span attribute,
+  not a metric label. Give reported calls their own `task` if dashboards must tell them apart.
+- `GenAiCall`'s span now declares `hs.gen_ai.reported` as well. It is empty, so not exported, on live
+  calls.
+- Clock skew: a reported `started_at` comes from the reporter's clock. A worker whose clock is wrong puts
+  its spans in the wrong place in the trace.
 
 ### v0.50.0 — `ApiKeyLayer`: the X-Api-Key check for axum services
 

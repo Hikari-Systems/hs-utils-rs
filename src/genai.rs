@@ -141,38 +141,7 @@ impl GenAiCall {
         task: &'static str,
         streaming: bool,
     ) -> Self {
-        let span = if !crate::telemetry::EMIT_SPANS {
-            Span::none()
-        } else {
-            tracing::info_span!(
-            "gen_ai",
-            otel.name = %format!("{operation} {model}"),
-            otel.kind = "client",
-            otel.status_code = Empty,
-            gen_ai.operation.name = operation,
-            gen_ai.provider.name = provider,
-            gen_ai.request.model = %crate::telemetry::truncate(model, crate::telemetry::MAX_ATTR_LEN),
-            gen_ai.request.stream = streaming,
-            gen_ai.request.max_tokens = Empty,
-            gen_ai.response.model = Empty,
-            gen_ai.response.finish_reasons = Empty,
-            gen_ai.usage.input_tokens = Empty,
-            gen_ai.usage.output_tokens = Empty,
-            gen_ai.usage.cache_read.input_tokens = Empty,
-            gen_ai.usage.cache_creation.input_tokens = Empty,
-            gen_ai.response.time_to_first_chunk = Empty,
-            error.type = Empty,
-            hs.gen_ai.task = task,
-            hs.gen_ai.result = Empty,
-            hs.gen_ai.duration_s = Empty,
-            hs.gen_ai.ingestion_s = Empty,
-            hs.gen_ai.generation_s = Empty,
-            hs.gen_ai.output_tokens_per_second = Empty,
-            hs.gen_ai.provider_latency_s = Empty,
-            hs.gen_ai.cost_usd = Empty,
-            hs.gen_ai.upstream_provider = Empty,
-            )
-        };
+        let span = gen_ai_span(operation, provider, model, task, streaming);
         Self {
             span,
             started: Instant::now(),
@@ -212,33 +181,7 @@ impl GenAiCall {
         let total = self.started.elapsed();
         let t = Timings::new(total, self.streaming.then_some(self.first_chunk).flatten(), usage.output_tokens);
         let s = &self.span;
-        if let Some(n) = usage.input_tokens {
-            s.record("gen_ai.usage.input_tokens", n);
-        }
-        if let Some(n) = usage.output_tokens {
-            s.record("gen_ai.usage.output_tokens", n);
-        }
-        if let Some(n) = usage.cache_read_input_tokens {
-            s.record("gen_ai.usage.cache_read.input_tokens", n);
-        }
-        if let Some(n) = usage.cache_creation_input_tokens {
-            s.record("gen_ai.usage.cache_creation.input_tokens", n);
-        }
-        if let Some(r) = &usage.finish_reason {
-            s.record("gen_ai.response.finish_reasons", truncate_label(r).as_str());
-        }
-        if let Some(m) = &usage.response_model {
-            s.record("gen_ai.response.model", truncate_label(m).as_str());
-        }
-        if let Some(p) = usage.provider_latency {
-            s.record("hs.gen_ai.provider_latency_s", p.as_secs_f64());
-        }
-        if let Some(c) = usage.cost_usd.filter(|c| c.is_finite()) {
-            s.record("hs.gen_ai.cost_usd", c);
-        }
-        if let Some(u) = &usage.upstream_provider {
-            s.record("hs.gen_ai.upstream_provider", truncate_label(u).as_str());
-        }
+        record_usage(s, usage);
         t.record(s);
         tracing::info!(
             parent: s,
@@ -283,6 +226,194 @@ impl Drop for GenAiCall {
         if !self.done {
             self.fail("cancelled");
         }
+    }
+}
+
+/// The `gen_ai` span, every field declared (empty until recorded); `Span::none()` without `otel`.
+fn gen_ai_span(operation: &'static str, provider: &'static str, model: &str, task: &'static str, streaming: bool) -> Span {
+    if !crate::telemetry::EMIT_SPANS {
+        return Span::none();
+    }
+    tracing::info_span!(
+        "gen_ai",
+        otel.name = %format!("{operation} {model}"),
+        otel.kind = "client",
+        otel.status_code = Empty,
+        gen_ai.operation.name = operation,
+        gen_ai.provider.name = provider,
+        gen_ai.request.model = %crate::telemetry::truncate(model, crate::telemetry::MAX_ATTR_LEN),
+        gen_ai.request.stream = streaming,
+        gen_ai.request.max_tokens = Empty,
+        gen_ai.response.model = Empty,
+        gen_ai.response.finish_reasons = Empty,
+        gen_ai.usage.input_tokens = Empty,
+        gen_ai.usage.output_tokens = Empty,
+        gen_ai.usage.cache_read.input_tokens = Empty,
+        gen_ai.usage.cache_creation.input_tokens = Empty,
+        gen_ai.response.time_to_first_chunk = Empty,
+        error.type = Empty,
+        hs.gen_ai.task = task,
+        hs.gen_ai.result = Empty,
+        hs.gen_ai.reported = Empty,
+        hs.gen_ai.duration_s = Empty,
+        hs.gen_ai.ingestion_s = Empty,
+        hs.gen_ai.generation_s = Empty,
+        hs.gen_ai.output_tokens_per_second = Empty,
+        hs.gen_ai.provider_latency_s = Empty,
+        hs.gen_ai.cost_usd = Empty,
+        hs.gen_ai.upstream_provider = Empty,
+    )
+}
+
+/// Put what `usage` holds on `s`.
+fn record_usage(s: &Span, usage: &Usage) {
+    if let Some(n) = usage.input_tokens {
+        s.record("gen_ai.usage.input_tokens", n);
+    }
+    if let Some(n) = usage.output_tokens {
+        s.record("gen_ai.usage.output_tokens", n);
+    }
+    if let Some(n) = usage.cache_read_input_tokens {
+        s.record("gen_ai.usage.cache_read.input_tokens", n);
+    }
+    if let Some(n) = usage.cache_creation_input_tokens {
+        s.record("gen_ai.usage.cache_creation.input_tokens", n);
+    }
+    if let Some(r) = &usage.finish_reason {
+        s.record("gen_ai.response.finish_reasons", truncate_label(r).as_str());
+    }
+    if let Some(m) = &usage.response_model {
+        s.record("gen_ai.response.model", truncate_label(m).as_str());
+    }
+    if let Some(p) = usage.provider_latency {
+        s.record("hs.gen_ai.provider_latency_s", p.as_secs_f64());
+    }
+    if let Some(c) = usage.cost_usd.filter(|c| c.is_finite()) {
+        s.record("hs.gen_ai.cost_usd", c);
+    }
+    if let Some(u) = &usage.upstream_provider {
+        s.record("hs.gen_ai.upstream_provider", truncate_label(u).as_str());
+    }
+}
+
+/// A GenAI call that another process made and reported to this one
+/// afterwards (a worker's model turn, posted to its controller): when it
+/// started, how long it took if that was measured, and how it ended. Build it
+/// with [`Reported::new`] and set the rest; pass it to [`record_completed`].
+#[derive(Debug, Clone)]
+pub struct Reported<'a> {
+    /// From [`operation`].
+    pub operation: &'static str,
+    /// From [`provider`].
+    pub provider: &'static str,
+    /// The requested model id, as the reporter named it.
+    pub model: &'a str,
+    /// A constant naming what the call was for, as for [`GenAiCall::start`].
+    pub task: &'static str,
+    pub streaming: bool,
+    /// When the call started, by the reporter's clock.
+    pub started_at: std::time::SystemTime,
+    /// Request to last byte, when the reporter measured it. Without it the span
+    /// is exported as an instant at `started_at`, and no duration or throughput
+    /// is recorded (as a span field or a metric).
+    pub duration: Option<Duration>,
+    /// A stream's time to its first chunk, when measured. Ignored unless
+    /// `streaming` and `duration` are set.
+    pub first_chunk: Option<Duration>,
+    /// Set when the call failed: a low-cardinality constant, as for
+    /// [`GenAiCall::fail`].
+    pub error_type: Option<&'static str>,
+    /// The reporter's verdict on the reply, as for [`GenAiCall::result`].
+    pub result: Option<&'static str>,
+}
+
+impl<'a> Reported<'a> {
+    /// A call that started at `started_at`, succeeded, and was not timed; set
+    /// the other fields to say more.
+    pub fn new(
+        operation: &'static str,
+        provider: &'static str,
+        model: &'a str,
+        task: &'static str,
+        started_at: std::time::SystemTime,
+    ) -> Self {
+        Self {
+            operation,
+            provider,
+            model,
+            task,
+            streaming: false,
+            started_at,
+            duration: None,
+            first_chunk: None,
+            error_type: None,
+            result: None,
+        }
+    }
+}
+
+/// Record a GenAI call another process made and reported (see [`Reported`]):
+/// the same `gen_ai` span, metrics and log line as a [`GenAiCall`], but timed
+/// by the reporter rather than by this process.
+///
+/// - **The span** is a child of the current span and is exported from
+///   `started_at` to `started_at + duration` (an instant without a duration),
+///   via [`crate::telemetry::set_span_times`]. It carries
+///   `hs.gen_ai.reported = true`.
+/// - **Usage is recorded whether or not the call failed**: a reported failure
+///   may still have spent tokens.
+/// - **Metrics:** tokens and cost as for a live call. The duration, time to
+///   first chunk and throughput only when the reporter measured them; a
+///   reported call never adds this process's own (near-zero) time to
+///   `gen_ai.client.operation.duration`.
+/// - **One log line**, `gen_ai call reported` at INFO, or `gen_ai call failed`
+///   at WARN with `hs.gen_ai.reported = true`.
+///
+/// The reporter's numbers are taken as given: check they are this caller's to
+/// report (the job, the worker) before calling. As for [`GenAiCall`], `task`,
+/// `provider`, `operation` and `error_type` are metric labels, and the model
+/// label keeps the first few models per process.
+pub fn record_completed(call: &Reported<'_>, usage: &Usage) {
+    let s = gen_ai_span(call.operation, call.provider, call.model, call.task, call.streaming);
+    s.record("hs.gen_ai.reported", true);
+    let t = call.duration.map(|d| {
+        Timings::new(d, call.streaming.then_some(call.first_chunk).flatten().filter(|f| *f <= d), usage.output_tokens)
+    });
+    if let Some(t) = &t {
+        t.record(&s);
+    }
+    record_usage(&s, usage);
+    if let Some(r) = call.result {
+        s.record("hs.gen_ai.result", r);
+    }
+    crate::telemetry::set_span_times(&s, call.started_at, call.started_at + call.duration.unwrap_or_default());
+    if let Some(e) = call.error_type {
+        s.record("error.type", e);
+        s.record("otel.status_code", "ERROR");
+        tracing::warn!(
+            parent: &s,
+            error.type = e,
+            hs.gen_ai.reported = true,
+            hs.gen_ai.duration_s = t.map(|t| t.total),
+            gen_ai.usage.input_tokens = usage.input_tokens,
+            gen_ai.usage.output_tokens = usage.output_tokens,
+            "gen_ai call failed"
+        );
+    } else {
+        tracing::info!(
+            parent: &s,
+            hs.gen_ai.reported = true,
+            gen_ai.usage.input_tokens = usage.input_tokens,
+            gen_ai.usage.output_tokens = usage.output_tokens,
+            gen_ai.usage.cache_read.input_tokens = usage.cache_read_input_tokens,
+            gen_ai.response.finish_reasons = usage.finish_reason.as_deref(),
+            hs.gen_ai.duration_s = t.map(|t| t.total),
+            hs.gen_ai.ingestion_s = t.and_then(|t| t.ingestion),
+            hs.gen_ai.output_tokens_per_second = t.and_then(|t| t.tokens_per_second),
+            hs.gen_ai.cost_usd = usage.cost_usd,
+            hs.gen_ai.upstream_provider = usage.upstream_provider.as_deref(),
+            "gen_ai call reported"
+        );
     }
 }
 
@@ -354,6 +485,16 @@ mod tests {
         call.first_chunk();
         call.finish(&Usage { output_tokens: Some(3), ..Default::default() });
         call.result("ok");
+    }
+
+    /// Without `otel` a reported call logs its line and emits no span.
+    #[cfg(not(feature = "otel"))]
+    #[test]
+    fn without_otel_a_reported_call_still_logs() {
+        let mut call = Reported::new(operation::CHAT, provider::OLLAMA, "llama", "t", std::time::SystemTime::now());
+        call.duration = Some(Duration::from_secs(1));
+        call.error_type = Some("timeout");
+        record_completed(&call, &Usage { input_tokens: Some(1), ..Default::default() });
     }
 
     #[test]

@@ -299,6 +299,9 @@ struct GenAiFields {
     ttft_s: Option<f64>,
     tokens_per_second: Option<f64>,
     cost_usd: Option<f64>,
+    /// `hs.gen_ai.reported`: made elsewhere, so its duration is the reported
+    /// one or none, never this span's life here.
+    reported: bool,
 }
 
 impl tracing::field::Visit for Fields {
@@ -347,6 +350,7 @@ impl tracing::field::Visit for Fields {
     fn record_bool(&mut self, f: &tracing::field::Field, v: bool) {
         match f.name() {
             "gen_ai.request.stream" => self.genai.stream = v,
+            "hs.gen_ai.reported" => self.genai.reported = v,
             "hs.http.response.body.compressed" => self.body_compressed = Some(v),
             _ => {}
         }
@@ -521,7 +525,7 @@ impl SpanMetrics {
 impl SpanMetrics {
     /// A closed GenAI span's metrics. Its own recorded duration (request to
     /// last byte) is preferred to the span's lifetime, which runs on while the
-    /// caller parses the reply.
+    /// caller parses the reply; a reported call has no duration without one.
     fn record_genai(&self, g: &GenAiFields, span_secs: f64) {
         let s = |v: &Option<String>| v.clone().unwrap_or_default();
         let mut a = vec![
@@ -534,7 +538,11 @@ impl SpanMetrics {
         if let Some(e) = &g.error_type {
             a.push(KeyValue::new("error.type", e.clone()));
         }
-        self.genai_duration.record(g.duration_s.unwrap_or(span_secs), &a);
+        // A reported call (`genai::record_completed`) has the reporter's
+        // duration or none: its span's life here is only the reporting.
+        if let Some(d) = g.duration_s.or((!g.reported).then_some(span_secs)) {
+            self.genai_duration.record(d, &a);
+        }
         if let Some(t) = g.ttft_s {
             self.genai_ttft.record(t, &a);
         }
@@ -672,6 +680,8 @@ pub(crate) mod tests {
                         AggregatedMetrics::F64(MetricData::Histogram(h)) => {
                             for p in h.data_points() {
                                 out.push((name.clone(), p.count() as f64, attrs(&mut p.attributes())));
+                                // The sum too, as `<name>.sum`, for tests that check a recorded value.
+                                out.push((format!("{name}.sum"), p.sum(), attrs(&mut p.attributes())));
                             }
                         }
                         AggregatedMetrics::F64(MetricData::Gauge(g)) => {
@@ -882,6 +892,53 @@ pub(crate) mod tests {
         assert_eq!(has(&p, "gen_ai.client.token.usage", ("hs.gen_ai.task", "chat.turn")), None, "a failed call has no tokens");
         assert_eq!(has(&p, "gen_ai.client.operation.time_to_first_chunk", ("hs.gen_ai.task", "chat.turn")), None);
         assert_eq!(has(&p, "hs.gen_ai.client.cost", ("hs.gen_ai.task", "graph.extract")), None, "no cost reported, no point");
+    }
+
+    /// A reported call (`genai::record_completed`) counts its tokens whatever
+    /// happened, and its duration only when the reporter measured one: never
+    /// the moment it took to report.
+    #[test]
+    #[cfg(feature = "genai")]
+    fn reported_calls_record_tokens_and_only_a_measured_duration() {
+        use crate::genai::{operation, provider, record_completed, Reported, Usage};
+        use std::time::{Duration, SystemTime};
+        let (provider_, exporter) = provider();
+        let _g = tracing::subscriber::set_default(tracing_subscriber::registry().with(SpanMetrics::new(&provider_)));
+        let at = SystemTime::now() - Duration::from_secs(600);
+        let usage = Usage { input_tokens: Some(9000), output_tokens: Some(300), ..Default::default() };
+
+        let mut timed = Reported::new(operation::CHAT, provider::ANTHROPIC, "claude-x", "worker.timed", at);
+        timed.streaming = true;
+        timed.duration = Some(Duration::from_secs(12));
+        timed.first_chunk = Some(Duration::from_secs(2));
+        record_completed(&timed, &usage);
+        record_completed(&Reported::new(operation::CHAT, provider::ANTHROPIC, "claude-x", "worker.untimed", at), &usage);
+        let mut failed = Reported::new(operation::CHAT, provider::ANTHROPIC, "claude-x", "worker.failed", at);
+        failed.error_type = Some("http.529");
+        record_completed(&failed, &usage);
+
+        let p = points(&provider_, &exporter);
+        let task = |t: &'static str| ("hs.gen_ai.task", t);
+        assert_eq!(has(&p, "gen_ai.client.operation.duration.sum", task("worker.timed")), Some(12.0), "{p:?}");
+        assert_eq!(has(&p, "gen_ai.client.operation.time_to_first_chunk.sum", task("worker.timed")), Some(2.0));
+        assert_eq!(has(&p, "hs.gen_ai.client.output_throughput.sum", task("worker.timed")), Some(30.0), "300 tokens over 10 s");
+        assert_eq!(has(&p, "gen_ai.client.operation.duration", task("worker.untimed")), None, "untimed: no duration");
+        assert_eq!(has(&p, "gen_ai.client.operation.duration", task("worker.failed")), None);
+        assert_eq!(has(&p, "hs.gen_ai.client.output_throughput", task("worker.untimed")), None);
+        for t in ["worker.timed", "worker.untimed", "worker.failed"] {
+            let input = p.iter().find(|(n, _, a)| {
+                n == "gen_ai.client.token.usage.sum"
+                    && a.contains(&("hs.gen_ai.task".into(), t.into()))
+                    && a.contains(&("gen_ai.token.type".into(), "input".into()))
+            });
+            assert_eq!(input.map(|(_, v, _)| *v), Some(9000.0), "{t}: {p:?}");
+        }
+        assert!(
+            p.iter().any(|(n, _, a)| n == "gen_ai.client.token.usage"
+                && a.contains(&("hs.gen_ai.task".into(), "worker.failed".into()))
+                && a.contains(&("error.type".into(), "http.529".into()))),
+            "a reported failure's tokens carry its error.type: {p:?}"
+        );
     }
 
     /// A reported cost sums into `hs.gen_ai.client.cost`, by task and model.

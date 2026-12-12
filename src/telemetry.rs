@@ -264,6 +264,32 @@ pub fn record_failure(span: &tracing::Span, failure: CallFailure<'_>) {
     record_error(span, &summary);
 }
 
+/// Export `span` as running from `start` to `end`, not from when it was
+/// created to when it closed: for work this process learnt of afterwards,
+/// such as a job another process ran and reported. `end` before `start` is
+/// taken as `start`.
+///
+/// ```rust,ignore
+/// let span = tracing::info_span!("job", job.id = %id, job.outcome = outcome);
+/// hs_utils::telemetry::set_span_times(&span, claimed_at, finished_at);
+/// drop(span);
+/// ```
+///
+/// Only the export changes. The span's parent, fields and children are as
+/// usual. Its events (log lines recorded on it, which happen now) are moved to
+/// `end`. Child spans keep their own times, so give them theirs too. The
+/// metrics a span yields (`hs.client.operation.duration` from a
+/// [`client_span`], say) still measure the span's life in this process, so
+/// don't give these times to a span whose duration metric matters; for a
+/// GenAI call use `genai::record_completed`, which records the reported
+/// duration. A no-op without `otel`, and on a disabled span.
+pub fn set_span_times(span: &tracing::Span, start: std::time::SystemTime, end: std::time::SystemTime) {
+    #[cfg(feature = "otel")]
+    crate::otel::span_times::set_span_times(span, start, end);
+    #[cfg(not(feature = "otel"))]
+    let _ = (span, start, end);
+}
+
 /// Run `fut` inside `span`, marking the span errored if it returns `Err`.
 ///
 /// No error message is attached: the call sites this is for already log a

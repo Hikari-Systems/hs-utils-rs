@@ -74,7 +74,7 @@ use opentelemetry_sdk::{
     Resource,
     metrics::{PeriodicReader, SdkMeterProvider},
     propagation::TraceContextPropagator,
-    trace::{RandomIdGenerator, Sampler, SdkTracerProvider},
+    trace::{BatchSpanProcessor, RandomIdGenerator, Sampler, SdkTracerProvider},
 };
 use serde::Deserialize;
 use tracing_subscriber::{EnvFilter, Layer as _, layer::SubscriberExt, util::SubscriberInitExt};
@@ -318,7 +318,8 @@ pub fn init(level: &str, cfg: &OtelConfig) -> Result<OtelGuard> {
     let resource = resource.build();
 
     let provider = SdkTracerProvider::builder()
-        .with_batch_exporter(exporter)
+        // Wrapped so a span given its real times (`set_span_times`) is exported with them.
+        .with_span_processor(span_times::SpanTimes(BatchSpanProcessor::builder(exporter).build()))
         .with_id_generator(RandomIdGenerator::default())
         .with_sampler(Sampler::ParentBased(Box::new(Sampler::TraceIdRatioBased(
             cfg.sample_ratio.clamp(0.0, 1.0),
@@ -470,7 +471,7 @@ pub use crate::http_client::{send, send_at, send_opaque, send_opaque_at, send_wi
 /// Client spans for other calls (SMTP, a queue); see [`crate::telemetry`].
 pub use crate::telemetry::{
     client_span, client_span_at, record_error, record_failure, record_outcome, set_metric_peer_hosts, set_path_redactor,
-    set_quiet_paths, CallFailure, MAX_METRIC_PEERS,
+    set_quiet_paths, set_span_times, CallFailure, MAX_METRIC_PEERS,
 };
 
 /// One span per GraphQL operation (async-graphql), for a controller's schema;
@@ -510,6 +511,7 @@ impl opentelemetry::propagation::Extractor for HeaderExtractor<'_> {
 
 pub(crate) mod metrics;
 mod procfs;
+pub(crate) mod span_times;
 
 // ── quiet requests ──────────────────────────────────────────────────────────
 
@@ -709,7 +711,9 @@ pub(crate) mod test_export {
         opentelemetry::global::set_text_map_propagator(opentelemetry_sdk::propagation::TraceContextPropagator::new());
         let spans = InMemorySpanExporter::default();
         let provider = SdkTracerProvider::builder()
-            .with_simple_exporter(spans.clone())
+            .with_span_processor(super::span_times::SpanTimes(
+                opentelemetry_sdk::trace::SimpleSpanProcessor::new(spans.clone()),
+            ))
             .with_sampler(Sampler::ParentBased(Box::new(Sampler::AlwaysOn)))
             .build();
         let (meter, metrics) = super::metrics::tests::provider();
@@ -732,7 +736,9 @@ pub(crate) mod test_export {
         opentelemetry::global::set_text_map_propagator(opentelemetry_sdk::propagation::TraceContextPropagator::new());
         let spans = InMemorySpanExporter::default();
         let provider = SdkTracerProvider::builder()
-            .with_simple_exporter(spans.clone())
+            .with_span_processor(super::span_times::SpanTimes(
+                opentelemetry_sdk::trace::SimpleSpanProcessor::new(spans.clone()),
+            ))
             .with_sampler(Sampler::ParentBased(Box::new(Sampler::AlwaysOn)))
             .build();
         let (meter, metrics) = super::metrics::tests::provider();
