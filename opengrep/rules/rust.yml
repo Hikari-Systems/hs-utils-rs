@@ -1,0 +1,256 @@
+# General rules for Rust services and this crate: sqlx, actix-web, panics, async and
+# secrets. Nothing here needs hs-utils.
+#
+# Which module may use which crate belongs in a service's architecture tests. These
+# rules cover what those can't see: the shape of an expression and statement order.
+# Rules that would only make noise in tests skip test files and test modules (a
+# `#[cfg(test)] mod` at the start of a line).
+rules:
+  # ── SQL ────────────────────────────────────────────────────────────────────
+  - id: sqlx-dynamic-sql
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+    message: >-
+      SQL built at runtime. Use a literal query and .bind() the values. The one
+      exception is a format string that interpolates only constants, such as
+      {THREAD_COLUMNS}.
+    patterns:
+      - pattern-either:
+          - pattern: AssertSqlSafe($SQL)
+          - pattern: sqlx::AssertSqlSafe($SQL)
+          - patterns:
+              - pattern-either:
+                  - pattern: sqlx::query($SQL)
+                  - pattern: sqlx::query_as($SQL)
+                  - pattern: sqlx::query_as::<$A, $B>($SQL)
+                  - pattern: sqlx::query_scalar($SQL)
+                  - pattern: sqlx::query_scalar::<$A, $B>($SQL)
+                  - pattern: sqlx::raw_sql($SQL)
+              - metavariable-regex:
+                  metavariable: $SQL
+                  regex: (?s)^&?\s*(std::)?format!
+      # Not when every {placeholder} is a SCREAMING_CASE constant and nothing is
+      # passed as an argument.
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: '(?s)^(?!&?\s*(?:std::)?format!\s*\(\s*r?#*"(?:[^"{}]|\{[A-Z][A-Z0-9_]*\})*"#*\s*,?\s*\)\s*$)'
+
+  - id: sqlx-select-star
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Name every column instead of *. sqlx caches the prepared statement's row
+      shape, so a migration that adds a column breaks instances still running the
+      old code with "cached plan must not change result type".
+    patterns:
+      - pattern: |
+          "$SQL"
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?is).*\b(select|returning)\s+(distinct\s+)?(\w+\.)?\*
+
+  - id: sqlx-compile-time-macro
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      sqlx's checked macros need a live DATABASE_URL at compile time, which the
+      Docker build doesn't have. Use sqlx::query_as::<_, T>(sql).bind(..).
+    pattern-either:
+      - pattern: sqlx::query!(...)
+      - pattern: sqlx::query_as!(...)
+      - pattern: sqlx::query_scalar!(...)
+      - pattern: query!(...)
+      - pattern: query_as!(...)
+      - pattern: query_scalar!(...)
+
+  - id: sqlx-transaction-never-committed
+    languages: [rust]
+    severity: ERROR
+    message: This transaction is never committed, so its writes are rolled back when it is dropped.
+    # From begin() to the function's closing brace with no commit() on the same
+    # variable, and without handing the transaction back to the caller.
+    pattern-regex: 'let\s+mut\s+(\w+)\s*(?::[^=;]+)?=\s*[^;]*\.begin\(\)\s*\.await\?;(?:(?!\n\}|\b\1\s*\.commit\(\)|Ok\(\1\))[\s\S])*\n\}'
+
+  - id: debug-on-secret-struct
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Derived Debug prints every field, so one {:?} of this struct puts a secret in
+      the logs. Remove Debug, or implement it by hand and leave the secret out.
+    # Secret-looking field names whose type can hold the value itself.
+    pattern-regex: (?s)#\[derive\([^)]*\bDebug\b[^)]*\)\](?:\s*(?:#\[[^\]]*\]|//[^\n]*))*\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+[^{;(]*\{[^}]*\b(?:\w*password|\w*passphrase|\w*private_key|\w*secret_access_key|\w*client_secret|\w*webhook_secret|\w*webhook_key|secret_key|secret|\w*id_token|\w*api_key|\w*access_token|\w*refresh_token|\w*bearer_token|\w*plaintext\w*|\w*_dek)\s*:\s*(?:Option<\s*)?(?:String|Vec<u8>|&)
+
+  # ── HTTP surface ───────────────────────────────────────────────────────────
+  - id: actix-empty-scope
+    languages: [rust]
+    severity: ERROR
+    message: web::scope("") matches every path and swallows 404s. Register the routes directly.
+    pattern: web::scope("")
+
+  - id: actix-literal-route-after-wildcard
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      This literal route is registered after a wildcard for the same method and
+      depth, so the wildcard takes its requests. Register the literal one first.
+    pattern-regex: '"((?:/[^"/{}]+)*)/\{[^}"/]+\}"\s*,\s*web::(\w+)\(\)(?:(?!\bfn\b)[\s\S])*?"\1/[^"/{}]+"\s*,\s*web::\2\(\)'
+
+  - id: permissive-cors
+    languages: [rust]
+    severity: ERROR
+    message: Allows any origin. List the origins, from config.
+    pattern-either:
+      - pattern: Cors::permissive()
+      - pattern: actix_cors::Cors::permissive()
+      - pattern: CorsLayer::permissive()
+      - pattern: CorsLayer::very_permissive()
+      - pattern: tower_http::cors::CorsLayer::permissive()
+      - pattern: tower_http::cors::CorsLayer::very_permissive()
+
+  # ── Panics and async ───────────────────────────────────────────────────────
+  - id: unwrap-outside-tests
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+    message: >-
+      Panics at runtime. Return the error with ?, or if it truly cannot fail use
+      .expect("why it cannot fail").
+    patterns:
+      - pattern-either:
+          - pattern: $X.unwrap()
+          - pattern: $X.unwrap_err()
+          - pattern: todo!(...)
+          - pattern: unimplemented!(...)
+          - pattern: panic!(...)
+      # A poisoned std lock means another thread already panicked: the usual idiom.
+      - pattern-not: $M.lock().unwrap()
+      - pattern-not: $M.read().unwrap()
+      - pattern-not: $M.write().unwrap()
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: blocking-call-in-async
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+    message: >-
+      Blocks the runtime thread, and every other request on it. Use the tokio
+      equivalent or tokio::task::spawn_blocking.
+    patterns:
+      - pattern-either:
+          - pattern: std::thread::sleep(...)
+          - pattern: thread::sleep(...)
+          - pattern: std::fs::$F(...)
+          - pattern: reqwest::blocking::$F(...)
+          - pattern: std::process::Command::new(...)
+      - pattern-inside: async fn $FN(...) { ... }
+      - pattern-not-inside: tokio::task::spawn_blocking(...)
+      - pattern-not-inside: spawn_blocking(...)
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: std-lock-held-across-await
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      $G is a std lock guard held across an .await, which can deadlock the runtime.
+      Drop it first, or use tokio::sync::Mutex if it has to be held.
+    patterns:
+      - pattern-either:
+          - pattern: |
+              let $G = $M.$LOCK().$UN(...);
+              ...
+              <... $F.await ...>;
+          - pattern: |
+              let mut $G = $M.$LOCK().$UN(...);
+              ...
+              <... $F.await ...>;
+      - metavariable-regex: { metavariable: $LOCK, regex: ^(lock|read|write)$ }
+      - metavariable-regex: { metavariable: $UN, regex: ^(unwrap|expect|unwrap_or_else)$ }
+      - pattern-not: |
+          let $G = $M.$LOCK().$UN(...);
+          ...
+          drop($G);
+          ...
+          <... $F.await ...>;
+      - pattern-not: |
+          let mut $G = $M.$LOCK().$UN(...);
+          ...
+          drop($G);
+          ...
+          <... $F.await ...>;
+
+  # ── Secrets ────────────────────────────────────────────────────────────────
+  - id: non-constant-time-secret-compare
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+    message: >-
+      == on a secret leaks how much of it matched through timing. Use
+      Mac::verify_slice or subtle::ConstantTimeEq.
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: $A == $B
+                  - pattern: $A != $B
+              - metavariable-regex:
+                  metavariable: $A
+                  regex: '(?i)^&?\*?(\w+(\(\))?\.)*\w*(hmac|signature|api_key|password|secret|_mac|digest)(\.as_\w+\(\)|\[\.\.\])?$'
+          - patterns:
+              - pattern-either:
+                  - pattern: $A == $B
+                  - pattern: $A != $B
+              - metavariable-regex:
+                  metavariable: $B
+                  regex: '(?i)^&?\*?(\w+(\(\))?\.)*\w*(hmac|signature|api_key|password|secret|_mac|digest)(\.as_\w+\(\)|\[\.\.\])?$'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: api-key-header-compared-with-equals
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Checks a key header with ==, which leaks through timing how much of the key
+      matched. Use a constant-time compare, or hs-utils' ApiKey / ApiKeyLayer.
+    pattern-either:
+      # let given = headers.get("X-Api-Key")...; if given == key
+      - pattern-regex: '(?s)let\s+(\w+)\s*=[^;]*"(?i:x-[\w-]*key)"[^;]*;(?:(?!\n\})(?!\blet\s+\1\b).)*?(?:\b\1\b(?:\.as_\w+\(\))?\s*[!=]=|[!=]=\s*&?\1\b)'
+      # headers.get("X-Api-Key")... == Some(key)
+      - pattern-regex: '\.get\("(?i:x-[\w-]*key)"\)[^;{}]*?[!=]='
+
+  - id: fixed-aead-nonce
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+    message: >-
+      A constant nonce breaks ChaCha20-Poly1305 and AES-GCM as soon as a key is
+      reused. Generate one per message with Nonce::generate().
+    patterns:
+      - pattern-either:
+          - pattern: Nonce::default()
+          - pattern: Nonce::from_slice(b"...")
+          - pattern: Nonce::from_slice(&[$N; $LEN])
+          - pattern: Nonce::from([$N; $LEN])
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: non-crypto-rng
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+    message: Predictable generator. Use the OS RNG for keys, nonces and tokens.
+    patterns:
+      - pattern-either:
+          - pattern: $R::seed_from_u64(...)
+          - pattern: SmallRng::$F(...)
+          - pattern: rand::rngs::SmallRng::$F(...)
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'

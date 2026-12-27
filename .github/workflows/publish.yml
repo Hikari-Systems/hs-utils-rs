@@ -13,7 +13,17 @@ permissions:
   contents: read
 
 jobs:
+  # Its own job: this one downloads a tool, and `publish` can mint a registry token.
+  opengrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - run: opengrep/run.sh --self test
+      - run: opengrep/run.sh --self scan
+
   publish:
+    needs: opengrep
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment: crates-io

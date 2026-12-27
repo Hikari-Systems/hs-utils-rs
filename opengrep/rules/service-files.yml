@@ -1,0 +1,45 @@
+# For the files around a service: Dockerfile, migrations and config.json.
+rules:
+  - id: cargo-without-locked
+    languages: [regex]
+    severity: ERROR
+    message: Pass --locked, so the image is built from the committed Cargo.lock.
+    pattern-regex: (?m)^(?!\s*#).*\bcargo\s+(?:build|test|install)\b(?![^\n&|;]*--locked)[^\n&|;]*
+    paths:
+      include: ["Dockerfile", "*.dockerfile"]
+
+  - id: alpine-rust-image
+    languages: [regex]
+    severity: ERROR
+    message: Use a Debian (bookworm) image. Proc macros need the dynamic linker, which musl builds lack.
+    pattern-regex: (?mi)^FROM\s+\S*(?:alpine|musl)\S*
+    paths:
+      include: ["Dockerfile", "*.dockerfile"]
+
+  - id: migration-not-idempotent
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Add IF NOT EXISTS (or IF EXISTS for a drop), so the migration is safe on a
+      database that already has the change.
+    pattern-regex: (?mi)^(?!\s*--)[^\n]*?\b(?:CREATE\s+TABLE\s+(?!IF\b)|CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?!IF\b|CONCURRENTLY\b)|ADD\s+COLUMN\s+(?!IF\b)|DROP\s+(?:TABLE|INDEX|COLUMN)\s+(?!IF\b))\S+
+    paths:
+      include: ["*.sql"]
+
+  - id: timestamp-without-time-zone
+    languages: [regex]
+    severity: ERROR
+    message: Use TIMESTAMPTZ with chrono DateTime<Utc>. Plain TIMESTAMP decodes only to NaiveDateTime.
+    pattern-regex: (?mi)^(?!\s*--)[^\n]*?\bTIMESTAMP\b(?!\s+WITH\s+TIME\s+ZONE)
+    paths:
+      include: ["*.sql"]
+      # A baseline mirrors a schema that already exists.
+      exclude: ["*_baseline.sql"]
+
+  - id: secret-in-committed-config
+    languages: [regex]
+    severity: ERROR
+    message: config.json is committed and baked into the image. Leave this empty and set it per environment.
+    pattern-regex: '"(?:apiKey|accessKeyId|secretAccessKey|clientSecret|privateKey)"\s*:\s*"(?!\[SECRET\]:)[^"]+"'
+    paths:
+      include: ["config.json", "service-files.json"]

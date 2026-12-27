@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Opengrep before a push. Turn it on once per clone:
+#   git config core.hooksPath .githooks
+# It scans the working tree, not the commits being pushed. CI runs the same checks
+# and is the real gate; `git push --no-verify` skips this one.
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+opengrep/run.sh --self test
+opengrep/run.sh --self scan --quiet

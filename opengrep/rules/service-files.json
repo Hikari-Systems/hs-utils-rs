@@ -1,0 +1,8 @@
+{
+  // ruleid: secret-in-committed-config
+  "apiKey": "abc123",
+  // ok: secret-in-committed-config
+  "apiKey": "",
+  // ok: secret-in-committed-config
+  "apiKey": "[SECRET]:/run/secrets/api-key"
+}

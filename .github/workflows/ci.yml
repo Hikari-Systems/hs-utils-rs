@@ -2,7 +2,7 @@ name: CI
 
 # hs-utils has no image build, so this is its only gate: the tag is the release, and consumers pin it.
 # `architecture` is the ArchUnit guard (tests/architecture.rs: feature confinement, layering, library
-# hygiene). `checks` is the pre-tag list from the hs-utils skill: tests with every feature, clippy,
+# hygiene). `opengrep` tests the rules in opengrep/ and scans with them. `checks` is the pre-tag list from the hs-utils skill: tests with every feature, clippy,
 # and each feature set on its own (a missing `dep:` hides under --all-features). The live Redis and
 # Postgres tests skip here unless HS_UTILS_TEST_REDIS_URL / HS_UTILS_TEST_PG_URL are set; run them
 # locally against docker when touching those modules. Plain `cargo test` runs the architecture tests
@@ -16,6 +16,16 @@ on:
   pull_request:
 
 jobs:
+  opengrep:
+    runs-on: ${{ fromJSON(vars.RUNNER_MAP || '{}')['linux-any-light'] || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test the rules
+        run: opengrep/run.sh --self test
+      - name: Scan
+        run: opengrep/run.sh --self scan
+
   architecture:
     runs-on: ${{ fromJSON(vars.RUNNER_MAP || '{}')['linux-any-light'] || 'ubuntu-latest' }}
     timeout-minutes: 20

@@ -1,0 +1,53 @@
+# For services that use hs-utils: call the crate instead of redoing what it does.
+# hs-utils itself is where these are allowed, so its own scan leaves this file out.
+rules:
+  - id: hand-built-pg-pool
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+    message: >-
+      Build the pool with hs_utils::db::build_pool(&cfg.db). It applies the TLS
+      mode, CA file, pool sizes and slow-query settings from config.
+    patterns:
+      - pattern-either:
+          - pattern: PgPoolOptions::new()
+          - pattern: sqlx::postgres::PgPoolOptions::new()
+          - pattern: PgPool::connect(...)
+          - pattern: sqlx::PgPool::connect(...)
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: config-crate
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      The config crate lowercases keys, which silently drops camelCase fields such
+      as caCertFile. Use hs_utils::config.
+    pattern-either:
+      - pattern: config::Config::builder()
+      - pattern: config::File::with_name(...)
+      - pattern: config::Environment::with_prefix(...)
+
+  - id: swallowed-config-error
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      A config file that exists but doesn't parse is ignored here, so the service
+      starts on its defaults. Return the error, as hs_utils::config does.
+    patterns:
+      - pattern-either:
+          - pattern: if let Ok($V) = serde_json::from_str(...) { ... }
+          - pattern: if let Ok($V) = serde_json::from_str::<$T>(...) { ... }
+      - pattern-inside: |
+          if let Ok($TEXT) = std::fs::read_to_string(...) { ... }
+
+  - id: direct-http-server
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+    message: Serve through hs_utils::server::run, which carries the shared lifecycle hooks.
+    pattern-either:
+      - pattern: HttpServer::new(...)
+      - pattern: actix_web::HttpServer::new(...)

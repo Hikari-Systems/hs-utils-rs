@@ -1,0 +1,11 @@
+# The same check as docs.yml, for examples in rustdoc comments.
+rules:
+  - id: rustdoc-example-resolves-secrets-first
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      This rustdoc example calls prepare_config before apply_env_overrides. Show
+      load_layered_value(), or put apply_env_overrides first.
+    pattern-regex: (?m)^\s*//[!/][^\n]*prepare_config\([^)\n]*\);[^\n]*\n\s*//[!/][^\n]*apply_env_overrides\(
+    paths:
+      include: ["*.rs"]

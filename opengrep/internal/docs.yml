@@ -1,0 +1,22 @@
+# For hs-utils' own Markdown: services copy its examples, so a wrong one spreads.
+rules:
+  - id: doc-example-resolves-secrets-first
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      This example calls prepare_config before apply_env_overrides. Services on a
+      release before v0.52.0 that copy it never resolve a [SECRET]: path given in an
+      env var. Show load_layered_value(), or put apply_env_overrides first.
+    pattern-regex: prepare_config\([^)\n]*\);[^\n]*\n[^\n]*apply_env_overrides\(
+    paths:
+      include: ["*.md"]
+
+  - id: doc-example-ignores-a-broken-overlay
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      This example ignores an overlay file that doesn't parse, so a service that
+      copies it starts on its defaults. Show load_layered_value(), or return the error.
+    pattern-regex: if let Ok\(\w+\)\s*=\s*serde_json::from_str
+    paths:
+      include: ["*.md"]
