@@ -128,7 +128,7 @@ pub(crate) fn parse_cpu_max(text: &str) -> Option<f64> {
     let mut it = text.split_whitespace();
     let quota = it.next()?.parse::<f64>().ok()?;
     let period = it.next()?.parse::<f64>().ok()?;
-    (period > 0.0).then(|| quota / period)
+    (period > 0.0).then_some(quota / period)
 }
 
 /// cgroup v2 `memory.max` / `memory.current`: a byte count, or `"max"`.
