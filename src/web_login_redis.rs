@@ -65,7 +65,7 @@ use crate::web_login::{log_safe, Session, WebSessionStore};
 /// Connection settings for the redis Sentinel cluster backing the session
 /// store. Mirrors the `session.redis` config block / `session__redis__*` env
 /// keys (`auth` is the password, matching the existing controllers).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RedisSentinelConfig {
     /// Sentinel addresses (`host:port`, with or without a `redis://` scheme).
     pub hosts: Vec<String>,
@@ -80,6 +80,12 @@ pub struct RedisSentinelConfig {
     /// Use TLS to the redis node (insecure verification, in-VPC).
     pub tls: bool,
 }
+
+// `hosts` can carry credentials inline (`redis://user:pass@host`).
+crate::config::debug_redacted!(RedisSentinelConfig {
+    shown: [master_name, db, username, tls],
+    secret: [hosts, password],
+});
 
 /// Replace the userinfo in a URL with `***`, so a connection string can be
 /// named in an error without publishing the password it carries.

@@ -249,8 +249,7 @@ async fn client_metadata_handler(
     Path(client_id): Path<String>,
 ) -> Response {
     match state.clients.get(&client_id).await {
-        Some(reg) => (StatusCode::OK, Json(serde_json::to_value(reg).unwrap()))
-            .into_response(),
+        Some(reg) => (StatusCode::OK, Json(reg)).into_response(),
         None => (
             StatusCode::NOT_FOUND,
             Json(json!({

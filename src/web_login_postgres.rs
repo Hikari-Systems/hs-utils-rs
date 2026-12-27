@@ -79,6 +79,9 @@ pub const DEFAULT_SESSION_TABLE: &str = "web_sessions";
 /// identifier must be interpolated). The hot-path statements are pre-built here
 /// and reused on every call; sqlx prepares-and-caches each by SQL text per
 /// connection, so each is prepared once per connection and reused thereafter.
+///
+/// That name is the only runtime text in any statement here, which is why each one
+/// carries `nosemgrep: sqlx-dynamic-sql`.
 #[derive(Clone)]
 pub struct PgSessionStore {
     pool: PgPool,
@@ -144,6 +147,7 @@ impl PgSessionStore {
     /// Create the session table and its expiry index if absent.
     /// Idempotent; safe to call on every boot.
     pub async fn ensure_schema(&self) -> Result<()> {
+        // nosemgrep: sqlx-dynamic-sql
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE TABLE IF NOT EXISTS {} (\
                  sid        TEXT PRIMARY KEY, \
@@ -154,6 +158,7 @@ impl PgSessionStore {
         )))
         .execute(&self.pool)
         .await?;
+        // nosemgrep: sqlx-dynamic-sql
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE INDEX IF NOT EXISTS {table}_expires_at_idx \
              ON {table} (expires_at)",
@@ -166,12 +171,14 @@ impl PgSessionStore {
 
     /// Whether this role can read the table, however it came to exist.
     pub(crate) async fn table_is_readable(&self) -> bool {
+        // nosemgrep: sqlx-dynamic-sql
         sqlx::query(sqlx::AssertSqlSafe(format!("SELECT 1 FROM {} LIMIT 0", self.table))).execute(&self.pool).await.is_ok()
     }
 
     /// Delete expired rows, returning the number reclaimed. Reads already
     /// ignore expired sessions, so this is housekeeping — run it on a timer.
     pub async fn sweep_expired(&self) -> Result<u64> {
+        // nosemgrep: sqlx-dynamic-sql
         let res = sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM {} WHERE expires_at <= now()",
             self.table
@@ -238,6 +245,7 @@ fn validate_table_name(name: &str) -> Result<String> {
 #[async_trait]
 impl WebSessionStore for PgSessionStore {
     async fn load(&self, sid: &str) -> Result<Option<Session>> {
+        // nosemgrep: sqlx-dynamic-sql
         let res = sqlx::query_scalar::<_, serde_json::Value>(sqlx::AssertSqlSafe(self.sql_load.as_str()))
             .bind(sid)
             .fetch_optional(&self.pool)
@@ -288,6 +296,7 @@ impl WebSessionStore for PgSessionStore {
             }
         };
 
+        // nosemgrep: sqlx-dynamic-sql
         let res = sqlx::query(sqlx::AssertSqlSafe(self.sql_store.as_str()))
             .bind(sid)
             .bind(data)
@@ -314,6 +323,7 @@ impl WebSessionStore for PgSessionStore {
     /// `expires_at > now() + (ttl − w)`.
     async fn count_active(&self, written_within: Option<std::time::Duration>) -> Result<Option<u64>> {
         let skip_secs = written_within.map_or(0, |w| (self.ttl_secs - w.as_secs() as i64).max(0));
+        // nosemgrep: sqlx-dynamic-sql
         let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM {} WHERE expires_at > now() + ($1 * interval '1 second')",
             self.table
@@ -325,6 +335,7 @@ impl WebSessionStore for PgSessionStore {
     }
 
     async fn remove(&self, sid: &str) -> Result<()> {
+        // nosemgrep: sqlx-dynamic-sql
         let res = sqlx::query(sqlx::AssertSqlSafe(self.sql_remove.as_str()))
             .bind(sid)
             .execute(&self.pool)

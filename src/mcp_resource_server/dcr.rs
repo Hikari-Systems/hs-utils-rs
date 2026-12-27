@@ -111,7 +111,7 @@ async fn handler(
             if !arr.is_empty() && arr.iter().all(|v| v.is_string()) =>
         {
             arr.iter()
-                .map(|v| v.as_str().unwrap().to_string())
+                .filter_map(|v| v.as_str().map(str::to_string))
                 .collect()
         }
         _ => {

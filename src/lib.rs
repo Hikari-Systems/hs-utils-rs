@@ -28,6 +28,10 @@ pub mod db;
 #[cfg(feature = "pubsub")]
 pub mod pubsub;
 
+// Private: the API-key and webhook-key checks share one constant-time compare.
+#[cfg(any(feature = "web", feature = "web-axum", feature = "avatar-hook"))]
+mod ct;
+
 #[cfg(feature = "web")]
 pub mod middleware;
 

@@ -29,6 +29,7 @@ impl HydraDcrProxyConfig {
         allowed_audiences: Vec<String>,
     ) -> Self {
         if allowed_audiences.is_empty() {
+            // nosemgrep: unwrap-outside-tests (documented above: a startup misconfiguration)
             panic!(
                 "HydraDcrProxyConfig::new: allowed_audiences must be non-empty. \
                  Set mcp:auth:allowedAudiences to a comma-separated list of MCP \

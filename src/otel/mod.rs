@@ -81,7 +81,7 @@ use tracing_subscriber::{EnvFilter, Layer as _, layer::SubscriberExt, util::Subs
 
 /// `otel` config block. Deserialises from the all-strings tree that
 /// `prepare_config` produces, hence the `deser_*_or_str` helpers.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OtelConfig {
     /// Master switch. Off by default so enabling the cargo feature alone
@@ -136,6 +136,14 @@ pub struct OtelConfig {
     #[serde(default = "default_true", deserialize_with = "crate::config::deser_bool_or_str")]
     pub api_key_required: bool,
 }
+
+crate::config::debug_redacted!(OtelConfig {
+    shown: [
+        enabled, endpoint, service_name, environment, sample_ratio, level, metrics_enabled,
+        metrics_interval_secs, metrics_dataset, process_metrics, api_key_required,
+    ],
+    secret: [api_key],
+});
 
 impl Default for OtelConfig {
     fn default() -> Self {

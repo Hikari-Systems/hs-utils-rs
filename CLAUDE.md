@@ -31,6 +31,7 @@ src/
   logging.rs       — init()
   middleware.rs    — timing(), ApiKey middleware, forwarded_for(), ForwardedInfo
   middleware_axum.rs — ApiKeyLayer: the X-Api-Key check for axum (feature web-axum)
+  ct.rs            — ct_eq(): the constant-time compare behind the API-key and webhook-key checks (private)
   server.rs        — run() wrapping HttpServer
   session_store.rs — build_session_store(): the session store, plus locks() / event_bus() on its database
   lock.rs          — LockManager / LockGuard: named locks (Postgres advisory, or in-process)
@@ -55,7 +56,7 @@ src/
 
 ## Design principles
 
-**Invisible by default.** Features like secret resolution (`[SECRET]:/path`) and type normalisation are baked into `prepare_config` so service code never needs to call them explicitly. If you add a new config source (e.g. AWS Parameter Store), add it inside `prepare_config`, not as a new function services must call.
+**Invisible by default.** Features like secret resolution (`[SECRET]:/path`) and type normalisation are baked into `prepare_config` (and, for env overrides, `apply_env_overrides`) so service code never needs to call them explicitly. If you add a new config source (e.g. AWS Parameter Store), add it inside `prepare_config`, not as a new function services must call.
 
 **Extend, don't duplicate.** If a service needs a variant of an existing function, add the variant here rather than implementing it locally. The goal is zero duplicated infrastructure code across services.
 
@@ -66,6 +67,28 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 ---
 
 ## Migrating consumers
+
+### v0.52.0 — env secrets resolve in either order; credentials stay out of `Debug`; Opengrep rules
+
+**Drop-in from v0.51.0: bump the version; nothing to change.** Worth taking for any service whose config
+loader calls `prepare_config` before `apply_env_overrides`, the order this file used to show.
+
+- **`apply_env_overrides` resolves the `[SECRET]:/path` values it inserts.** In that order, a secret given
+  in an env var used to stay the literal text `[SECRET]:/path`.
+- **`Debug` shows `***` or `(unset)` for credentials** on `ServerConfig`, `DataServiceConfig`, `DbConfig`,
+  `BoltConfig`, `SessionConfig`, `SessionRedisConfig`, `OtelConfig`, `StripeConfig`, `AvatarHookConfig`,
+  `RedisSentinelConfig`, `WebLoginConfig` and `TokenResponse`. `web_login::Session` shows only `user_id`
+  and `expires_at`.
+- **`middleware::ApiKey` and `middleware_axum::ApiKeyLayer` compare the key in constant time.**
+- **`opengrep/`**: rules a service's CI can run at this tag. See `opengrep/README.md`.
+
+Not shown by the compiler:
+- **An API key or password can change value.** A service that called the two functions in the old order with
+  `server__apiKey=[SECRET]:/path` has been checking callers against that literal text. It now checks the
+  file's contents, so callers must send the real key. The same goes for a database password.
+- A redis `url` / `hosts` list shows as `***` in `Debug` too, because it can carry credentials.
+- A service that copied the old overlay example (parse the overlay, skip it on an error) still ignores a `/sandbox/config.json` that doesn't parse. That code is the service's own: move it to
+  `load_layered_value()`.
 
 ### v0.51.0 — reported GenAI calls and spans with given times
 
@@ -701,21 +724,17 @@ is what makes the next request work. For which sites take which, read the trait 
 
 **Standard service `load()` pattern:**
 ```rust
-prepare_config(&mut root);      // [SECRET]: resolution + normalise to strings
-apply_env_overrides(&mut root); // KEY__subkey=val env var overrides
-serde_json::from_value(root)
+Ok(serde_json::from_value(hs_utils::config::load_layered_value()?)?)
 ```
 
-`prepare_config` calls `resolve_secrets` then `normalize_to_strings` internally. Services that use a `/sandbox/config.json` overlay call `deep_merge` before `prepare_config`:
+`load_layered_value` reads the base file, merges `/sandbox/config.json` over it (an overlay that doesn't parse is an error), applies env overrides, then calls `prepare_config`. Only a service with an unusual layout should assemble the pieces itself, in this order:
 ```rust
-if let Ok(overlay_text) = std::fs::read_to_string(&overlay_path) {
-    if let Ok(overlay) = serde_json::from_str::<Value>(&overlay_text) {
-        deep_merge(&mut root, overlay);
-    }
-}
-prepare_config(&mut root);
-apply_env_overrides(&mut root);
+deep_merge(&mut root, overlay);
+apply_env_overrides(&mut root); // KEY__subkey=val env var overrides
+prepare_config(&mut root);      // [SECRET]: resolution + normalise to strings
 ```
+
+**A struct that holds a credential doesn't derive `Debug`.** Use `debug_redacted!`, which lists every field as shown or secret; a new field doesn't compile until it is on one of the lists.
 
 **Deserializers** are named `deser_{type}_or_str` and `deser_opt_{type}_or_str`. They accept both native JSON types and their string equivalents. All are used with `#[serde(deserialize_with = "...")]`. Do not use plain `serde(rename)` + string fields for numeric/bool config values — use the typed deserializers so structs carry the right Rust types.
 
@@ -817,9 +836,19 @@ test; loosening a rule is a deliberate, reviewed decision.
 
 ---
 
+## Opengrep rules
+
+`opengrep/` holds the rules this repo and the services share; `opengrep/README.md` says which file is for
+what. `opengrep/run.sh --self test` and `--self scan` run them here. CI runs both on every push, and
+`publish.yml` runs them before publishing. `git config core.hooksPath .githooks` also runs them before each
+push. **A new or stricter rule can fail a service's CI when it bumps hs-utils: list it in the migration
+note.** The repo is public, so keep internal names out of rule messages and fixtures.
+
+---
+
 ## Versioning workflow
 
-1. Implement, then `cargo test --all-features` (architecture guards included) and clippy locally; CI runs the same on push
+1. Implement, then `cargo test --all-features` (architecture guards included), clippy and `opengrep/run.sh --self scan` locally; CI runs the same on push
 2. Bump `version` in `Cargo.toml`
 3. `git commit`, `git tag -a vX.Y.Z` (the tag must equal the `Cargo.toml` version), push the branch and the tag
 4. The tag push runs `.github/workflows/publish.yml`: it checks tag == version, runs the tests, and
@@ -840,5 +869,5 @@ never be replaced, so a wrong release is fixed by the next patch, never by movin
 
 - Adding a new public function is a minor version bump. Removing or changing a public function is a breaking change — leave a note under "Migrating consumers".
 - `normalize_to_strings` converts numbers to strings, so `DbConfig.port` is always a string at deserialisation time. Don't add `port: u16` fields to `DbConfig` — keep them as `String` and parse in `build_pool`.
-- The `[SECRET]:` prefix must appear in the raw config JSON (before `prepare_config` runs). A secret reference injected via an env var override will not be resolved because `apply_env_overrides` runs after `prepare_config`.
+- A `[SECRET]:` reference works in a config file and in an env var. Before v0.52.0, one given in an env var was resolved only if `apply_env_overrides` ran before `prepare_config`.
 - `tracing::warn!` in `resolve_secrets` does not require the tracing subscriber to be initialised — messages before `logging::init` are silently dropped, which is correct behaviour.

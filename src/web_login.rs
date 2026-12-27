@@ -83,7 +83,7 @@ fn now_secs() -> i64 {
 }
 
 /// Token endpoint response (RFC 6749). Mirrors the TS `TokenResponse`.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct TokenResponse {
     #[serde(default)]
     pub access_token: String,
@@ -99,8 +99,13 @@ pub struct TokenResponse {
     pub token_type: Option<String>,
 }
 
+crate::config::debug_redacted!(TokenResponse {
+    shown: [expires_in, scope, token_type],
+    secret: [access_token, refresh_token, id_token],
+});
+
 /// Configuration mirroring the TS `oauth2:*` config keys.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WebLoginConfig {
     pub client_id: String,
     pub client_secret: String,
@@ -113,6 +118,11 @@ pub struct WebLoginConfig {
     /// Session cookie name. Default `hs_session`.
     pub cookie_name: String,
 }
+
+crate::config::debug_redacted!(WebLoginConfig {
+    shown: [client_id, authorize_url, token_url, profile_url, scopes, callback_uri, cookie_name],
+    secret: [client_secret],
+});
 
 impl WebLoginConfig {
     /// Construct with the standard defaults (`callback_uri=/oauth2/callback`,
@@ -143,7 +153,7 @@ impl WebLoginConfig {
 /// One server-side session, keyed by the `sid` cookie. Mirrors the express
 /// `req.session` used by the TS middleware. Serializable so it can live in a
 /// shared store (e.g. redis) and be restored on any replica.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Session {
     #[serde(default)]
     user_id: Option<String>,
@@ -164,6 +174,16 @@ pub struct Session {
     /// because a row written by an older binary outlives a rolling deploy.
     #[serde(default)]
     redirects: HashMap<String, String>,
+}
+
+/// No tokens, and no profile: that is the user's personal data.
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("user_id", &self.user_id)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Pluggable backing store for [`Session`]s, keyed by the `sid` cookie.

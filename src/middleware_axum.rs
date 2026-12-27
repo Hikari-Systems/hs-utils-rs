@@ -93,7 +93,10 @@ where
     fn call(&mut self, req: Request<B>) -> Self::Future {
         let allowed = self.key.is_empty()
             || self.allowed_paths.iter().any(|p| p == req.uri().path())
-            || req.headers().get("X-Api-Key").and_then(|v| v.to_str().ok()) == Some(self.key.as_str());
+            || req
+                .headers()
+                .get("X-Api-Key")
+                .is_some_and(|v| crate::ct::ct_eq(v.as_bytes(), self.key.as_bytes()));
         if allowed {
             Box::pin(self.inner.call(req))
         } else {

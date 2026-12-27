@@ -173,7 +173,7 @@ where
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
 
-            if provided == key {
+            if crate::ct::ct_eq(provided.as_bytes(), key.as_bytes()) {
                 service.call(req).await.map(|r| r.map_into_left_body())
             } else {
                 let (req, _) = req.into_parts();

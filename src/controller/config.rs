@@ -30,7 +30,7 @@ pub use crate::config::DataServiceConfig as ServiceConfig;
 
 /// Stripe payments configuration (the payments superset). 5drive does not use
 /// this — its Stripe usage (bids) is app-specific and stays in the controller.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StripeConfig {
     #[serde(default)]
@@ -53,6 +53,11 @@ pub struct StripeConfig {
     #[serde(default, deserialize_with = "crate::config::deser_bool_or_str")]
     pub automatic_tax: bool,
 }
+
+crate::config::debug_redacted!(StripeConfig {
+    shown: [publishable_key, sku, product_id, price_id, automatic_tax],
+    secret: [secret_key, webhook_secret],
+});
 
 /// The configuration the toolkit's shared resolvers, clients and helpers read.
 /// A controller constructs this from its own parsed config and hands an

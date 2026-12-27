@@ -3,24 +3,20 @@
 //! # Loading pattern
 //!
 //! Each service defines its own `AppConfig` struct and a `load()` function that
-//! calls the helpers here:
+//! calls [`load_layered_value`]:
 //!
 //! ```rust,ignore
 //! pub fn load() -> anyhow::Result<AppConfig> {
-//!     let text = std::fs::read_to_string("config.json")?;
-//!     let mut root: serde_json::Value = serde_json::from_str(&text)?;
-//!     // optional: hs_utils::config::deep_merge(&mut root, overlay);
-//!     hs_utils::config::prepare_config(&mut root);
-//!     hs_utils::config::apply_env_overrides(&mut root);
-//!     Ok(serde_json::from_value(root)?)
+//!     // Base file, then the overlay, then env overrides, then `[SECRET]:` files.
+//!     Ok(serde_json::from_value(hs_utils::config::load_layered_value()?)?)
 //! }
 //! ```
 //!
 //! # Secret file indirection
 //!
 //! Config values that start with `[SECRET]:` are treated as file paths and are
-//! resolved automatically by `prepare_config`.  No explicit call is needed —
-//! secrets are invisible to service code:
+//! resolved automatically, in the files and in env overrides alike.  No explicit
+//! call is needed — secrets are invisible to service code:
 //!
 //! ```json
 //! { "db": { "password": "[SECRET]:/run/secrets/db_password" } }
@@ -44,7 +40,7 @@ use serde_json::Value;
 /// consent bridge, avatar hook, or a plain service — can reuse one type instead
 /// of redeclaring `{ url, apiKey }`. `controller::config::ServiceConfig` is a
 /// backward-compatible alias of this.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataServiceConfig {
     #[serde(default)]
@@ -65,7 +61,7 @@ pub struct DataServiceConfig {
 /// `port` defaults to 3000; the service must bind its listener to this value.
 /// `apiKey` is what [`crate::middleware::ApiKey`] checks `X-Api-Key` against (feature `web`);
 /// empty (the default) lets every request through, with one warning when the server starts.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerConfig {
     #[serde(default = "default_server_port", deserialize_with = "deser_u16_or_str")]
@@ -113,7 +109,7 @@ impl Default for LogConfig {
 ///
 /// Every field has a default (port 7687, everything else empty or off) so the block can be
 /// left out where the graph isn't used; set `host` and `graphName` where it is.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoltConfig {
     #[serde(default, deserialize_with = "deser_bool_or_str")]
@@ -175,13 +171,11 @@ pub fn normalize_to_strings(v: &mut Value) {
 ///    that `true` and `"true"` are equivalent
 ///
 /// Call this **last**, after the full layering/override chain has selected each
-/// value: base config → `/sandbox` overlay → `apply_env_overrides`. Secret
-/// resolution must come *after* env overrides so that a `[SECRET]:` indirection
-/// supplied via an environment variable is resolved on the final winning value
-/// (matching the TypeScript `hs.utils` loader, which resolves `[SECRET]:` lazily
-/// at read time). Calling it *before* `apply_env_overrides` leaves any
-/// env-provided secret stored verbatim and never resolved.  `[SECRET]:`
-/// resolution is intentionally invisible to the calling code.
+/// value: base config → `/sandbox` overlay → `apply_env_overrides`. That way a
+/// secret file that an env var overrides is never read. Calling it *before*
+/// `apply_env_overrides` gives the same config, because that function resolves
+/// the `[SECRET]:` values it inserts.  `[SECRET]:` resolution is intentionally
+/// invisible to the calling code.
 pub fn prepare_config(v: &mut Value) {
     resolve_secrets(v);
     normalize_to_strings(v);
@@ -198,17 +192,17 @@ pub fn prepare_config(v: &mut Value) {
 /// Deserialisation into the service's `AppConfig` ignores any keys the struct
 /// does not declare, so unrelated env vars are harmless.
 ///
-/// New values are inserted verbatim as strings; `[SECRET]:/path` indirections
-/// are NOT resolved here. Env overrides are part of the *layering/override* step
-/// (they win over config files), and `[SECRET]:` resolution happens afterwards on
-/// the final selected value — see [`prepare_config`], which must run *after* this.
-/// This is why a secret supplied via an environment variable (e.g.
-/// `db__host=[SECRET]:/run/secrets/db-hostname`, the standard container
-/// deployment pattern) resolves the same as one written in config.json.
+/// New values are inserted as strings. A `[SECRET]:/path` value is replaced by the
+/// file's contents here, so a secret supplied via an environment variable (e.g.
+/// `db__host=[SECRET]:/run/secrets/db-hostname`, the standard container deployment
+/// pattern) resolves the same as one written in config.json, whichever side of
+/// [`prepare_config`] this runs. Before v0.52.0 it was left verbatim when this ran
+/// second, and the service used the literal `[SECRET]:…` as its password.
 pub fn apply_env_overrides(root: &mut Value) {
     for (key, value) in std::env::vars() {
         let parts: Vec<&str> = key.split("__").collect();
-        set_nested(root, &parts, &value);
+        let resolved = read_secret_ref(&value);
+        set_nested(root, &parts, resolved.as_deref().unwrap_or(&value));
     }
 }
 
@@ -239,20 +233,94 @@ pub fn deep_merge(base: &mut Value, overlay: Value) {
 /// A warning is logged (not an error) if a secret file cannot be read, so
 /// that misconfiguration is visible at startup without crashing prematurely.
 pub fn resolve_secrets(v: &mut Value) {
-    const PREFIX: &str = "[SECRET]:";
     match v {
         Value::Object(map) => map.values_mut().for_each(resolve_secrets),
         Value::Array(arr) => arr.iter_mut().for_each(resolve_secrets),
-        Value::String(s) if s.starts_with(PREFIX) => {
-            let path = s[PREFIX.len()..].trim();
-            match std::fs::read_to_string(path) {
-                Ok(content) => *v = Value::String(content.trim_end_matches('\n').to_string()),
-                Err(e) => tracing::warn!("Failed to read secret file '{path}': {e}"),
+        Value::String(s) => {
+            if let Some(content) = read_secret_ref(s) {
+                *s = content;
             }
         }
         _ => {}
     }
 }
+
+/// The contents of the file a `[SECRET]:/path` string points at, without trailing
+/// newlines. `None` for any other string, and (with a warning) for a file that
+/// can't be read.
+fn read_secret_ref(s: &str) -> Option<String> {
+    let path = s.strip_prefix("[SECRET]:")?.trim();
+    match std::fs::read_to_string(path) {
+        Ok(content) => Some(content.trim_end_matches('\n').to_string()),
+        Err(e) => {
+            tracing::warn!("Failed to read secret file '{path}': {e}");
+            None
+        }
+    }
+}
+
+// ── Debug without the secrets ────────────────────────────────────────────────
+
+/// What a credential field shows in `Debug`: whether it is set, never its value.
+pub(crate) trait SecretField {
+    fn is_set(&self) -> bool;
+}
+
+impl SecretField for String {
+    fn is_set(&self) -> bool {
+        !self.is_empty()
+    }
+}
+
+impl SecretField for Vec<String> {
+    fn is_set(&self) -> bool {
+        !self.is_empty()
+    }
+}
+
+impl<T: SecretField> SecretField for Option<T> {
+    fn is_set(&self) -> bool {
+        self.as_ref().is_some_and(T::is_set)
+    }
+}
+
+pub(crate) fn redacted(field: &impl SecretField) -> std::fmt::Arguments<'static> {
+    if field.is_set() {
+        format_args!("***")
+    } else {
+        format_args!("(unset)")
+    }
+}
+
+/// `Debug` for a struct that holds credentials: `shown` fields as usual, `secret`
+/// ones as `***` or `(unset)`. It names every field, so adding one to the struct
+/// doesn't compile until it is put on one of the two lists.
+macro_rules! debug_redacted {
+    ($ty:ident { shown: [$($shown:ident),* $(,)?], secret: [$($secret:ident),* $(,)?] $(,)? }) => {
+        impl std::fmt::Debug for $ty {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let Self { $($shown,)* $($secret,)* } = self;
+                f.debug_struct(stringify!($ty))
+                    $(.field(stringify!($shown), $shown))*
+                    $(.field(stringify!($secret), &$crate::config::redacted($secret)))*
+                    .finish()
+            }
+        }
+    };
+}
+#[allow(unused_imports)] // only some features have a credential struct outside this file
+pub(crate) use debug_redacted;
+
+debug_redacted!(DataServiceConfig { shown: [url], secret: [api_key] });
+debug_redacted!(ServerConfig { shown: [port], secret: [api_key] });
+debug_redacted!(BoltConfig { shown: [tls, host, port, username, graph_name], secret: [password] });
+debug_redacted!(DbConfig {
+    shown: [host, port, database, username, ssl, minpool, maxpool, idletimeoutsecs, slowqueryms, debug],
+    secret: [password],
+});
+// `url` can carry the credentials inline (`redis://user:pass@host`).
+debug_redacted!(SessionRedisConfig { shown: [master_name, db, username, tls], secret: [url, password] });
+debug_redacted!(SessionConfig { shown: [store, db, redis, table, ttl_secs, required_at_boot], secret: [secret] });
 
 fn set_nested(node: &mut Value, path: &[&str], val: &str) {
     let Value::Object(map) = node else { return };
@@ -763,6 +831,49 @@ mod layered_tests {
     }
 }
 
+#[cfg(test)]
+mod secret_handling_tests {
+    use super::*;
+
+    /// Services call the two helpers in either order; an env-supplied secret must
+    /// resolve both ways.
+    #[test]
+    fn an_env_secret_resolves_whichever_helper_runs_first() {
+        let file = std::env::temp_dir().join(format!("hsutils_order_{}", std::process::id()));
+        std::fs::write(&file, "from-the-file\n").unwrap();
+        let key = "orderTest__password";
+        std::env::set_var(key, format!("[SECRET]:{}", file.display()));
+
+        let mut env_last = serde_json::json!({ "orderTest": { "password": "" } });
+        prepare_config(&mut env_last);
+        apply_env_overrides(&mut env_last);
+        let mut env_first = serde_json::json!({ "orderTest": { "password": "" } });
+        apply_env_overrides(&mut env_first);
+        prepare_config(&mut env_first);
+
+        std::env::remove_var(key);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(env_last["orderTest"]["password"], "from-the-file");
+        assert_eq!(env_first["orderTest"]["password"], "from-the-file");
+    }
+
+    #[test]
+    fn debug_shows_whether_a_credential_is_set_but_not_what_it_is() {
+        let db = DbConfig { host: "pg".into(), password: "hunter2".into(), ..Default::default() };
+        let redis = SessionRedisConfig { url: vec!["redis://u:hunter2@r:6379".into()], ..Default::default() };
+        let session = SessionConfig {
+            secret: Some("hunter2".into()),
+            db: Some(db.clone()),
+            redis: Some(redis),
+            ..Default::default()
+        };
+        let shown = format!("{:?} {db:?} {session:?}", ServerConfig { port: 3000, api_key: "hunter2".into() });
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("port: 3000") && shown.contains("host: \"pg\"") && shown.contains("password: ***"), "{shown}");
+        assert!(format!("{:?}", ServerConfig::default()).contains("api_key: (unset)"));
+    }
+}
+
 // ── Database connection config ───────────────────────────────────────────────
 // Lives here rather than in `db` so it is available without the `db` feature:
 // `SessionConfig` names it, and a redis-only build still has to deserialise a
@@ -784,7 +895,7 @@ pub struct DbSslConfig {
 ///
 /// `port` is a `String` because some config.json files encode it that way;
 /// `build_pool` parses it at runtime.
-#[derive(Debug, Deserialize, Clone, Default)]
+#[derive(Deserialize, Clone, Default)]
 pub struct DbConfig {
     #[serde(default)]
     pub host: String,
@@ -874,7 +985,7 @@ where
 /// node. Deliberately keyed on `masterName` rather than on how many entries
 /// were written: a one-node Sentinel is legitimate in development, and
 /// inferring the mode from a list length would silently reinterpret it.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRedisConfig {
     /// Redis URL(s) — a JSON array or a delimited string, so it is settable as
@@ -911,7 +1022,7 @@ pub struct SessionRedisConfig {
 /// Previously each controller declared its own structurally identical copy and
 /// hand-rolled the store selection beside it; this is the single definition, and
 /// [`crate::session_store::build_session_store`] is the single builder.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionConfig {
     /// Which store backs browser sessions: `postgres`, `redis` or `memory`,

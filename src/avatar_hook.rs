@@ -31,10 +31,11 @@ use serde_json::{json, Value};
 use tracing::{error, info, warn};
 
 use crate::config::DataServiceConfig;
+use crate::ct::ct_eq;
 use crate::http_client::SendTraced as _;
 
 /// Post-flow hook configuration.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AvatarHookConfig {
     /// Shared secret matched against the Kratos web_hook `api_key` header. An
     /// empty value disables auth (accepts any caller) — dev only.
@@ -46,6 +47,11 @@ pub struct AvatarHookConfig {
     /// image-service scaling-set type for avatars (e.g. `userIcon`).
     pub image_type: String,
 }
+
+crate::config::debug_redacted!(AvatarHookConfig {
+    shown: [image_service, kratos_admin_url, image_type],
+    secret: [webhook_key],
+});
 
 /// Cheap-to-clone hook handle (shared config + pooled HTTP client).
 #[derive(Clone)]
@@ -322,19 +328,6 @@ fn sentinel_id(picture: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-/// Constant-time byte comparison (avoids leaking the key length/content via
-/// timing). Returns false on length mismatch.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn trunc(s: &str) -> String {
