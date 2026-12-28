@@ -68,9 +68,9 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
-### Next release — 24 more shared Opengrep rules
+### v0.53.0 — 24 more shared Opengrep rules
 
-**No library change.** For a service that runs `opengrep/run.sh` in CI, which fails on warnings as well as errors:
+**Drop-in from v0.52.0: bump the version; the library is unchanged.** For a service that runs `opengrep/run.sh` in CI, which fails on warnings as well as errors:
 - New in `rust.yml`: `sqlx-json-on-option`, `pool-used-during-transaction`, `update-returning-fetch-one`,
   `graphql-schema-without-limits`, `graphql-route-without-body-limit`, `unchecked-redirect-target`,
   `verifier-fails-open`, `mcp-tool-without-annotations`, `string-sliced-at-byte-length`, `stream-error-ends-loop`,
