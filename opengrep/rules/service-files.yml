@@ -8,6 +8,17 @@ rules:
     paths:
       include: ["Dockerfile", "*.dockerfile"]
 
+  - id: dockerfile-stub-without-touch
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      The stub main.rs built for the dependency layer is newer than the real source, so
+      cargo can treat the source as already built and ship the stub: a program that
+      exits at once. After COPY src, add RUN find src -name '*.rs' -exec touch {} +
+    pattern-regex: (?m)^(?!\s*#)[^\n]*fn main\(\)[^\n]*$(?![\s\S]*\n(?!\s*#)[^\n]*(?:\btouch\b|\.fingerprint))
+    paths:
+      include: ["Dockerfile", "*.dockerfile"]
+
   - id: alpine-rust-image
     languages: [regex]
     severity: ERROR
@@ -20,9 +31,14 @@ rules:
     languages: [regex]
     severity: ERROR
     message: >-
-      Add IF NOT EXISTS (or IF EXISTS for a drop), so the migration is safe on a
-      database that already has the change.
-    pattern-regex: (?mi)^(?!\s*--)[^\n]*?\b(?:CREATE\s+TABLE\s+(?!IF\b)|CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?!IF\b|CONCURRENTLY\b)|ADD\s+COLUMN\s+(?!IF\b)|DROP\s+(?:TABLE|INDEX|COLUMN)\s+(?!IF\b))\S+
+      This migration runs without a transaction, so if it fails halfway its first
+      statements stay and it runs again from the top. Add IF NOT EXISTS (or IF EXISTS
+      for a drop).
+    patterns:
+      # sqlx rolls every other migration back whole, and runs each only once.
+      - pattern-inside:
+          pattern-regex: (?s)\A-- no-transaction.*\Z
+      - pattern-regex: (?mi)^(?!\s*--)[^\n]*?\b(?:CREATE\s+TABLE\s+(?!IF\b)|CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?!IF\b|CONCURRENTLY\b)|ADD\s+COLUMN\s+(?!IF\b)|DROP\s+(?:TABLE|INDEX|COLUMN)\s+(?!IF\b))\S+
     paths:
       include: ["*.sql"]
 
@@ -30,7 +46,7 @@ rules:
     languages: [regex]
     severity: ERROR
     message: Use TIMESTAMPTZ with chrono DateTime<Utc>. Plain TIMESTAMP decodes only to NaiveDateTime.
-    pattern-regex: (?mi)^(?!\s*--)[^\n]*?\bTIMESTAMP\b(?!\s+WITH\s+TIME\s+ZONE)
+    pattern-regex: (?mi)^(?!\s*--)[^\n]*?(?<!['":])\bTIMESTAMP\b(?!\s*')(?!\s+WITH\s+TIME\s+ZONE)
     paths:
       include: ["*.sql"]
       # A baseline mirrors a schema that already exists.
@@ -43,3 +59,4 @@ rules:
     pattern-regex: '"(?:apiKey|accessKeyId|secretAccessKey|clientSecret|privateKey)"\s*:\s*"(?!\[SECRET\]:)[^"]+"'
     paths:
       include: ["config.json", "service-files.json"]
+      exclude: ["**/dev/**"]

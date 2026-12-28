@@ -7,6 +7,8 @@
 | `rules/service-files.yml` | `Dockerfile`, migrations and `config.json` | services |
 | `internal/*.yml` | examples in hs-utils' own docs and rustdoc | hs-utils |
 
+A warning is a likelier false alarm than an error, but `run.sh scan` fails on both.
+
 Each rule has `ruleid:` / `ok:` fixtures beside it, in files of the same name. Add both with a new rule.
 
 ## In hs-utils
@@ -33,6 +35,16 @@ git clone -q --depth 1 --branch "v$version" https://github.com/Hikari-Systems/hs
 ```
 
 Rules for one service only go in its own `.opengrep/rules`; `run.sh` picks them up.
+
+`run.sh` can't see that a file is test support when only its parent says so (`#[cfg(test)] mod x;`).
+Exclude it: `run.sh scan --exclude fake_client.rs`.
+
+A migration that has already run must never change, not even to add a `nosemgrep` comment: sqlx compares
+checksums at startup and refuses to start. When a service adopts these rules, list the ones it has:
+
+```bash
+ls migrations > .opengrep/applied-migrations
+```
 
 ## False positives
 

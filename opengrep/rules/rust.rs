@@ -23,6 +23,17 @@ async fn dynamic_sql(id: &str, order: &str, built: String) {
     sqlx::query_as::<_, Thread>(&format!("SELECT {THREAD_COLUMNS} FROM thread WHERE id = $1")).bind(id);
 }
 
+fn constants_only(id: &str) {
+    // ok: sqlx-dynamic-sql
+    sqlx::query(AssertSqlSafe(format!("SELECT {} FROM thread WHERE tags = '{{}}' AND id = $1", message::COLUMNS))).bind(id);
+    let list = format!("SELECT {THREAD_COLUMNS} FROM thread");
+    // ok: sqlx-dynamic-sql
+    sqlx::query(AssertSqlSafe(list));
+    let one = format!("SELECT {THREAD_COLUMNS} FROM thread WHERE id = '{id}'");
+    // ruleid: sqlx-dynamic-sql
+    sqlx::query(AssertSqlSafe(one));
+}
+
 fn select_star() {
     // ruleid: sqlx-select-star
     sqlx::query_as::<_, Thread>("SELECT * FROM thread");
@@ -92,6 +103,20 @@ pub struct LeakyStripe {
     pub secret_key: String,
 }
 
+// ruleid: debug-on-secret-struct
+#[derive(Debug, Clone)]
+pub struct LeakyTelephony {
+    pub account_id: String,
+    pub auth_token: String,
+}
+
+// ok: debug-on-secret-struct
+#[derive(Debug, Serialize)]
+pub struct NameOfASecret {
+    pub secret_arn: String,
+    pub secret_key: String,
+}
+
 // ok: debug-on-secret-struct
 #[derive(Deserialize)]
 pub struct NoDebug {
@@ -105,7 +130,126 @@ pub struct NothingSecret {
     pub password_min_length: u32,
 }
 
+#[derive(sqlx::FromRow)]
+struct JsonColumns {
+    // ruleid: sqlx-json-on-option
+    #[sqlx(json)]
+    metadata: Option<Value>,
+    // ok: sqlx-json-on-option
+    #[sqlx(json(nullable))]
+    settings: Option<Settings>,
+    // ok: sqlx-json-on-option
+    #[sqlx(json)]
+    required: Settings,
+}
+
+async fn second_connection(pool: &PgPool, id: Uuid) -> Result<()> {
+    // ruleid: pool-used-during-transaction
+    let mut tx = pool.begin().await?;
+    let row = load(pool, id).await?;
+    save(&mut *tx, row).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn one_connection(pool: &PgPool, id: Uuid) -> Result<()> {
+    // ok: pool-used-during-transaction
+    let mut tx = pool.begin().await?;
+    let row = load(&mut *tx, id).await?;
+    tx.commit().await?;
+    notify(pool, row).await?;
+    Ok(())
+}
+
+async fn update_one(pool: &PgPool, id: Uuid) -> Result<Option<Thread>> {
+    // ruleid: update-returning-fetch-one
+    let a = sqlx::query_as::<_, Thread>("UPDATE thread SET seen = true WHERE id = $1 RETURNING id").bind(id).fetch_one(pool).await?;
+    // ok: update-returning-fetch-one
+    let b = sqlx::query_as::<_, Thread>("UPDATE thread SET seen = true WHERE id = $1 RETURNING id").bind(id).fetch_optional(pool).await?;
+    Ok(b)
+}
+
 // ── HTTP surface ──
+fn schemas(state: AppState) {
+    // ruleid: graphql-schema-without-limits
+    Schema::build(Query, Mutation, EmptySubscription).data(state).finish();
+    // ok: graphql-schema-without-limits
+    Schema::build(Query, Mutation, EmptySubscription).data(state).limit_depth(20).limit_complexity(500).finish();
+    // ok: graphql-schema-without-limits
+    Schema::build(Query, Mutation, EmptySubscription).finish();
+}
+
+fn graphql_unbounded() -> Router {
+    // ruleid: graphql-route-without-body-limit
+    Router::new().route("/graphql", post(graphql::graphql_handler)).layer(DefaultBodyLimit::max(N))
+}
+
+fn graphql_bounded() -> Router {
+    // ok: graphql-route-without-body-limit
+    Router::new().route("/graphql", post(graphql::graphql_handler)).layer(RequestBodyLimitLayer::new(N))
+}
+
+fn redirect_by_prefix(q: DestQuery) -> Response {
+    match q.dest_uri.as_deref() {
+        // ruleid: unchecked-redirect-target
+        Some(d) if d.starts_with('/') => Redirect::to(d).into_response(),
+        _ => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+fn redirect_stored(q: DestQuery, base_url: &str) {
+    // ruleid: unchecked-redirect-target
+    let url = format!("{base_url}{}", q.dest_uri.as_deref().unwrap_or(""));
+    // ruleid: unchecked-redirect-target
+    let state = json!({ "redirect_uri": q.redirect_uri });
+}
+
+fn redirect_checked(q: DestQuery) -> Response {
+    // ok: unchecked-redirect-target
+    let dest = same_origin_path(q.dest_uri.as_deref());
+    Redirect::to(&dest).into_response()
+}
+
+fn prefix_without_redirect(path: &str) -> bool {
+    // ok: unchecked-redirect-target
+    if path.starts_with('/') { true } else { false }
+}
+
+fn verify_open(signing_secret: &str) -> bool {
+    // ruleid: verifier-fails-open
+    if signing_secret.is_empty() {
+        return true;
+    }
+    check(signing_secret)
+}
+
+fn verify_default(cfg: &Config) {
+    // ruleid: verifier-fails-open
+    let t = cfg.verify_token.clone().unwrap_or_else(|| "verify-token".to_string());
+}
+
+fn verify_closed(signing_secret: &str) -> bool {
+    // ok: verifier-fails-open
+    if signing_secret.is_empty() {
+        return false;
+    }
+    check(signing_secret)
+}
+
+impl Tools {
+    // ruleid: mcp-tool-without-annotations
+    #[tool(description = "Deletes a tag (for good)")]
+    async fn delete_tag(&self) {}
+    // ok: mcp-tool-without-annotations
+    #[tool(description = "Lists tags", annotations(read_only_hint = true))]
+    async fn list_tags(&self) {}
+}
+
+fn empty_scope_behind_the_key(cfg: &mut web::ServiceConfig, key: String) {
+    // ok: actix-empty-scope
+    cfg.service(web::scope("").wrap(ApiKey(key)).configure(routes));
+}
+
 fn empty_scope(cfg: &mut web::ServiceConfig) {
     // ruleid: actix-empty-scope
     cfg.service(web::scope(""));
@@ -151,6 +295,88 @@ fn panics(v: Option<u8>) {
     v.unwrap_or_default();
     // ok: unwrap-outside-tests
     let g = shared.lock().unwrap();
+}
+
+fn fixed_literals() {
+    // ok: unwrap-outside-tests
+    Regex::new(r"^\d+$").unwrap();
+    // ok: unwrap-outside-tests
+    "mcp-session-id".parse().unwrap();
+    // ruleid: unwrap-outside-tests
+    Regex::new(&given).unwrap();
+}
+
+fn cut(body: &str) -> String {
+    // ruleid: string-sliced-at-byte-length
+    if body.len() > 500 { format!("{}…", &body[..500]) } else { body.to_string() }
+}
+
+fn cut_safely(body: &str) -> String {
+    // ok: string-sliced-at-byte-length
+    if body.len() > 500 { body.chars().take(500).collect() } else { body.to_string() }
+}
+
+async fn upload(mut form: Multipart) -> Result<()> {
+    // ruleid: stream-error-ends-loop
+    while let Ok(Some(field)) = form.next_field().await {
+        keep(field);
+    }
+    // ok: stream-error-ends-loop
+    while let Some(field) = form.next_field().await? {
+        keep(field);
+    }
+    Ok(())
+}
+
+async fn join_all(mut set: JoinSet<u8>) {
+    // ruleid: joinset-loop-stops-on-panic
+    while let Some(Ok(x)) = set.join_next().await {
+        keep(x);
+    }
+    // ok: joinset-loop-stops-on-panic
+    while let Some(r) = set.join_next().await {
+        keep(r);
+    }
+}
+
+async fn run_child(d: Duration) {
+    // ruleid: child-timeout-without-kill-on-drop
+    timeout(d, Command::new("ffmpeg").arg("-i").output()).await;
+    // ok: child-timeout-without-kill-on-drop
+    timeout(d, Command::new("ffmpeg").arg("-i").kill_on_drop(true).output()).await;
+}
+
+struct Graph {
+    // ruleid: redis-stored-multiplexed-connection
+    conn: redis::aio::MultiplexedConnection,
+    // ok: redis-stored-multiplexed-connection
+    managed: redis::aio::ConnectionManager,
+}
+
+fn redis_config() {
+    // ruleid: redis-timeout-disabled
+    AsyncConnectionConfig::new().set_response_timeout(None);
+    // ok: redis-timeout-disabled
+    AsyncConnectionConfig::new().set_response_timeout(Some(D));
+}
+
+async fn aws_error(c: &aws_sdk_s3::Client) -> Result<()> {
+    // ruleid: aws-sdk-error-display
+    c.head_bucket().send().await.map_err(|e| anyhow!("{}", e.into_service_error()))?;
+    Ok(())
+}
+
+async fn aws_error_in_full(c: &aws_sdk_s3::Client) -> Result<()> {
+    // ok: aws-sdk-error-display
+    c.head_bucket().send().await.map_err(|e| anyhow!("{}", DisplayErrorContext(&e)))?;
+    Ok(())
+}
+
+fn decode_rows(rows: Vec<Value>) -> Result<Vec<Row>> {
+    // ruleid: rows-dropped-on-decode-error
+    let some: Vec<Row> = rows.iter().cloned().filter_map(|v| serde_json::from_value(v).ok()).collect();
+    // ok: rows-dropped-on-decode-error
+    rows.into_iter().map(|v| Ok(serde_json::from_value(v)?)).collect()
 }
 
 async fn blocks() {
@@ -212,6 +438,16 @@ fn header_constant_time(req: &Request, key: &str) -> bool {
     // ok: api-key-header-compared-with-equals
     let given = req.headers().get("X-Api-Key").and_then(|v| v.to_str().ok()).unwrap_or("");
     ct_eq(given.as_bytes(), key.as_bytes())
+}
+
+fn random_ids(b: &mut [u8]) -> Result<()> {
+    // ruleid: rng-failure-ignored
+    getrandom::fill(b).unwrap_or_default();
+    // ruleid: rng-failure-ignored
+    let _ = getrandom::fill(b);
+    // ok: rng-failure-ignored
+    getrandom::fill(b)?;
+    Ok(())
 }
 
 fn nonces() {

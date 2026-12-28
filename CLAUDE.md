@@ -68,6 +68,25 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
+### Next release — 24 more shared Opengrep rules
+
+**No library change.** For a service that runs `opengrep/run.sh` in CI, which fails on warnings as well as errors:
+- New in `rust.yml`: `sqlx-json-on-option`, `pool-used-during-transaction`, `update-returning-fetch-one`,
+  `graphql-schema-without-limits`, `graphql-route-without-body-limit`, `unchecked-redirect-target`,
+  `verifier-fails-open`, `mcp-tool-without-annotations`, `string-sliced-at-byte-length`, `stream-error-ends-loop`,
+  `joinset-loop-stops-on-panic`, `child-timeout-without-kill-on-drop`, `redis-stored-multiplexed-connection`,
+  `redis-timeout-disabled`, `aws-sdk-error-display`, `rows-dropped-on-decode-error`, `rng-failure-ignored`.
+- New in `hs-utils-usage.yml`: `prepare-config-before-env-overrides`, `otel-guard-dropped`,
+  `route-added-after-api-key-layer`, `http-client-without-timeout`, `opaque-url-in-error`,
+  `model-call-without-genai-telemetry`. New in `service-files.yml`: `dockerfile-stub-without-touch`.
+- Stricter: `debug-on-secret-struct` knows more names, `swallowed-config-error` sees let chains, and `test_*.rs` is
+  no longer taken for a test file (`--exclude` one that is).
+- Quieter: `migration-not-idempotent` checks only `-- no-transaction` files; `sqlx-dynamic-sql`,
+  `unwrap-outside-tests`, `actix-empty-scope`, `timestamp-without-time-zone` and `secret-in-committed-config` allow
+  more harmless cases.
+- **Never edit a migration that has run to satisfy a rule**, not even with a comment: list it in
+  `.opengrep/applied-migrations` (see `opengrep/README.md`).
+
 ### v0.52.0 — env secrets resolve in either order; credentials stay out of `Debug`; Opengrep rules
 
 **Drop-in from v0.51.0: bump the version; nothing to change.** Worth taking for any service whose config
@@ -842,7 +861,8 @@ test; loosening a rule is a deliberate, reviewed decision.
 what. `opengrep/run.sh --self test` and `--self scan` run them here. CI runs both on every push, and
 `publish.yml` runs them before publishing. `git config core.hooksPath .githooks` also runs them before each
 push. **A new or stricter rule can fail a service's CI when it bumps hs-utils: list it in the migration
-note.** The repo is public, so keep internal names out of rule messages and fixtures.
+note.** A regex rule that passes the engine's match limit reports nothing and no error, so run a new one over
+some large real files, not only its fixtures. The repo is public, so keep internal names out of rule messages and fixtures.
 
 ---
 

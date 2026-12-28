@@ -5,7 +5,7 @@ rules:
     languages: [rust]
     severity: ERROR
     paths:
-      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
     message: >-
       Build the pool with hs_utils::db::build_pool(&cfg.db). It applies the TLS
       mode, CA file, pool sizes and slow-query settings from config.
@@ -16,7 +16,7 @@ rules:
           - pattern: PgPool::connect(...)
           - pattern: sqlx::PgPool::connect(...)
       - pattern-not-inside:
-          pattern-regex: '(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
 
   - id: config-crate
     languages: [rust]
@@ -35,19 +35,124 @@ rules:
     message: >-
       A config file that exists but doesn't parse is ignored here, so the service
       starts on its defaults. Return the error, as hs_utils::config does.
-    patterns:
-      - pattern-either:
-          - pattern: if let Ok($V) = serde_json::from_str(...) { ... }
-          - pattern: if let Ok($V) = serde_json::from_str::<$T>(...) { ... }
-      - pattern-inside: |
-          if let Ok($TEXT) = std::fs::read_to_string(...) { ... }
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: if let Ok($V) = serde_json::from_str(...) { ... }
+              - pattern: if let Ok($V) = serde_json::from_str::<$T>(...) { ... }
+          - pattern-inside: |
+              if let Ok($TEXT) = std::fs::read_to_string(...) { ... }
+      # The same in one let chain.
+      - pattern-regex: 'if\s+let\s+Ok\(\w+\)\s*=\s*(?:std::)?fs::read_to_string\([^{]*?&&\s*let\s+Ok\([^)]*\)\s*=\s*serde_json::from_str'
 
   - id: direct-http-server
     languages: [rust]
     severity: ERROR
     paths:
-      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
     message: Serve through hs_utils::server::run, which carries the shared lifecycle hooks.
     pattern-either:
       - pattern: HttpServer::new(...)
       - pattern: actix_web::HttpServer::new(...)
+
+  - id: prepare-config-before-env-overrides
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Before hs-utils v0.52.0 this order leaves [SECRET]:/path from an env var as literal
+      text, which becomes the key or password. From v0.52.0 it resolves, so check what
+      callers send before upgrading. Use hs_utils::config::load_layered_value().
+    patterns:
+      - pattern-regex: 'prepare_config\(&mut (\w+)\)[^}]{0,300}?apply_env_overrides\(&mut \1\)'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: otel-guard-dropped
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      let _ = drops the guard at once, which shuts the exporter down: nothing is exported.
+      Bind it to a name, let _otel = .., for the life of main.
+    patterns:
+      - pattern-regex: 'let\s+_\s*=\s*(?:hs_utils::)?otel::init\('
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: route-added-after-api-key-layer
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      An axum layer covers only the routes added before it, so this route needs no key.
+      Put .layer(ApiKeyLayer::new(..)) last.
+    # (?1) matches balanced brackets, so a nested router's own layer isn't confused with this one.
+    patterns:
+      - pattern-regex: '\.layer(?=\(\s*(?:\w+::)*ApiKeyLayer::new)(\((?:[^()]++|(?1))*\))(?:\s*\.\w+(?1))*?\s*\.(?:route|route_service|nest|nest_service|merge|fallback)\('
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: http-client-without-timeout
+    languages: [rust]
+    severity: WARNING
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      reqwest has no default timeout, so a peer that accepts and then stalls holds the
+      request for ever. Build the client with .timeout(..), or .read_timeout(..) for
+      streams. A timeout on one request still overrides it.
+    patterns:
+      - pattern-either:
+          - pattern: reqwest::Client::new()
+          - pattern: Client::new()
+          - patterns:
+              - pattern-either:
+                  - pattern: reqwest::Client::builder(). ... .build()
+                  - pattern: Client::builder(). ... .build()
+              - pattern-not-regex: '\.(timeout|read_timeout)\('
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: opaque-url-in-error
+    languages: [rust]
+    severity: WARNING
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      send_traced_opaque keeps this URL out of traces, but reqwest's error text prints it.
+      Add .map_err(reqwest::Error::without_url).
+    patterns:
+      - pattern-either:
+          - pattern: $R.send_traced_opaque().await?
+          - pattern: $R.send_traced_opaque().await.context(...)
+          - pattern: $R.send_traced_opaque().await.with_context(...)
+          - patterns:
+              - pattern: $R.send_traced_opaque().await.map_err($F)
+              - metavariable-regex:
+                  metavariable: $F
+                  regex: '(?s)^(?!.*without_url)'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: model-call-without-genai-telemetry
+    languages: [rust]
+    severity: WARNING
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      This model call records no tokens, cost or latency. Wrap it in
+      hs_utils::genai::GenAiCall.
+    patterns:
+      - pattern-either:
+          - pattern: $C.converse()
+          - pattern: $C.converse_stream()
+          - pattern: $C.invoke_model()
+      # Anywhere in the file is enough: the call and its telemetry are often apart.
+      - pattern-not-inside:
+          pattern-regex: '(?s)\A.*(?:GenAiCall|genai::).*\Z'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'

@@ -4,14 +4,15 @@
 # Which module may use which crate belongs in a service's architecture tests. These
 # rules cover what those can't see: the shape of an expression and statement order.
 # Rules that would only make noise in tests skip test files and test modules (a
-# `#[cfg(test)] mod` at the start of a line).
+# `#[cfg(test)] mod` at the start of a line). test_*.rs isn't skipped: a service whose
+# business is running tests has production code in files of that name.
 rules:
   # ── SQL ────────────────────────────────────────────────────────────────────
   - id: sqlx-dynamic-sql
     languages: [rust]
     severity: ERROR
     paths:
-      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
     message: >-
       SQL built at runtime. Use a literal query and .bind() the values. The one
       exception is a format string that interpolates only constants, such as
@@ -31,11 +32,19 @@ rules:
               - metavariable-regex:
                   metavariable: $SQL
                   regex: (?s)^&?\s*(std::)?format!
-      # Not when every {placeholder} is a SCREAMING_CASE constant and nothing is
-      # passed as an argument.
+      # Not when everything interpolated is a SCREAMING_CASE constant, inline or as
+      # an argument, whether built in place or in a let just above.
       - metavariable-regex:
           metavariable: $SQL
-          regex: '(?s)^(?!&?\s*(?:std::)?format!\s*\(\s*r?#*"(?:[^"{}]|\{[A-Z][A-Z0-9_]*\})*"#*\s*,?\s*\)\s*$)'
+          regex: '(?s)^(?!&?\s*(?:std::)?format!\s*\(\s*r?#*"(?:[^"{}\\]|\\.|\{\{|\}\}|\{\}|\{[A-Z][A-Z0-9_]*\})*"#*\s*(?:,\s*(?:\w+::)*[A-Z][A-Z0-9_]*\s*)*,?\s*\)\s*$)'
+      - pattern-not-inside:
+          patterns:
+            - pattern: |
+                let $SQL = $BUILT;
+                ...
+            - metavariable-regex:
+                metavariable: $BUILT
+                regex: '(?s)^&?\s*(?:std::)?format!\s*\(\s*r?#*"(?:[^"{}\\]|\\.|\{\{|\}\}|\{\}|\{[A-Z][A-Z0-9_]*\})*"#*\s*(?:,\s*(?:\w+::)*[A-Z][A-Z0-9_]*\s*)*,?\s*\)\s*$'
 
   - id: sqlx-select-star
     languages: [rust]
@@ -73,6 +82,48 @@ rules:
     # variable, and without handing the transaction back to the caller.
     pattern-regex: 'let\s+mut\s+(\w+)\s*(?::[^=;]+)?=\s*[^;]*\.begin\(\)\s*\.await\?;(?:(?!\n\}|\b\1\s*\.commit\(\)|Ok\(\1\))[\s\S])*\n\}'
 
+  - id: sqlx-json-on-option
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      #[sqlx(json)] ignores the Option: a NULL in this column makes the whole row
+      fail to decode. Use #[sqlx(json(nullable))], or no attribute for a plain Value.
+    patterns:
+      - pattern-regex: '#\[sqlx\(json\)\]\s*(?:(?:#\[[^\]]*\]|//[^\n]*)\s*)*(?:pub(?:\([^)]*\))?\s+)?\w+\s*:\s*Option<'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: pool-used-during-transaction
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Takes a second connection while this function holds a transaction. Concurrent
+      requests can then use up the pool and deadlock, and this query runs outside the
+      transaction. Pass &mut *tx.
+    # From begin() to the first commit, rollback or drop.
+    patterns:
+      - pattern-regex: 'let\s+mut\s+(\w+)\s*=\s*([\w.]+)\.begin\(\)\s*\.await[^;]*;(?:(?!\n\}|\b\1\s*\.(?:commit|rollback)\(\)|\bdrop\(\1\)|\bfn\s)[\s\S])*?[(,]\s*&?\2\s*[,)]'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: update-returning-fetch-one
+    languages: [rust]
+    severity: WARNING
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      An id that matches no row makes fetch_one return RowNotFound, which callers see
+      as a 500. Use fetch_optional and answer for the missing row.
+    # Only on a pool: inside a transaction the row was usually locked first.
+    patterns:
+      - pattern-regex: '"\s*UPDATE\b[^;]*?\bWHERE\b[^;]*?\bRETURNING\b[^;]*?\.fetch_one\(\s*(?:pool|&\w+\.(?:pool|db))\s*\)'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
   - id: debug-on-secret-struct
     languages: [rust]
     severity: ERROR
@@ -80,14 +131,23 @@ rules:
       Derived Debug prints every field, so one {:?} of this struct puts a secret in
       the logs. Remove Debug, or implement it by hand and leave the secret out.
     # Secret-looking field names whose type can hold the value itself.
-    pattern-regex: (?s)#\[derive\([^)]*\bDebug\b[^)]*\)\](?:\s*(?:#\[[^\]]*\]|//[^\n]*))*\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+[^{;(]*\{[^}]*\b(?:\w*password|\w*passphrase|\w*private_key|\w*secret_access_key|\w*client_secret|\w*webhook_secret|\w*webhook_key|secret_key|secret|\w*id_token|\w*api_key|\w*access_token|\w*refresh_token|\w*bearer_token|\w*plaintext\w*|\w*_dek)\s*:\s*(?:Option<\s*)?(?:String|Vec<u8>|&)
+    # Written to stay cheap: past its match limit the engine reports nothing at all.
+    pattern-either:
+      - pattern-regex: (?s)#\[derive\([^)]*\bDebug\b[^)]*\)\](?:\s*(?:#\[[^\]]*\]|//[^\n]*))*\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+[^{;(]*\{(?:[^}]*?[\n,])??[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:\w*(?:password|passphrase|passcode|private_key|secret_access_key|client_secret|signing_secret|webhook_secret|webhook_key|_secret_key|signing_key|encryption_key|hash_key|hmac_key|id_token|api_key|access_token|refresh_token|bearer_token|auth_token|session_token|bot_token|hook_token|verify_token|_dek)|\w*plaintext\w*|secret|secret_salt|encrypted_secret|credentials_json|p256dh)\s*:\s*(?:Option<\s*)?(?:String|Vec<u8>|&)
+      # secret_key beside a secret_arn is the name of an entry, not its value.
+      - pattern-regex: (?s)#\[derive\([^)]*\bDebug\b[^)]*\)\](?:\s*(?:#\[[^\]]*\]|//[^\n]*))*\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+[^{;(]*\{(?![^}]*\bsecret_arn\b)(?:[^}]*?[\n,])??[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?secret_key\s*:\s*(?:Option<\s*)?(?:String|Vec<u8>|&)
 
   # ── HTTP surface ───────────────────────────────────────────────────────────
   - id: actix-empty-scope
     languages: [rust]
     severity: ERROR
     message: web::scope("") matches every path and swallows 404s. Register the routes directly.
-    pattern: web::scope("")
+    patterns:
+      - pattern: web::scope("")
+      # Deliberate: behind the key check, an unknown path answers 401.
+      - pattern-not-inside: web::scope("").wrap(ApiKey(...))
+      - pattern-not-inside: web::scope("").wrap(middleware::ApiKey(...))
+      - pattern-not-inside: web::scope("").wrap(hs_utils::middleware::ApiKey(...))
 
   - id: actix-literal-route-after-wildcard
     languages: [rust]
@@ -109,12 +169,89 @@ rules:
       - pattern: tower_http::cors::CorsLayer::permissive()
       - pattern: tower_http::cors::CorsLayer::very_permissive()
 
+  - id: graphql-schema-without-limits
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      One small query can repeat a field under thousands of aliases, each making its own
+      downstream calls. Add .limit_complexity(n) and .limit_depth(n).
+    # Without .data() it only prints the SDL.
+    patterns:
+      - pattern-regex: 'Schema::build\((?:(?!limit_complexity|;)[\s\S])*?\.data\((?:(?!limit_complexity|;)[\s\S])*?\.finish\(\)'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: graphql-route-without-body-limit
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      async-graphql-axum's GraphQLRequest reads the raw body, so DefaultBodyLimit never
+      applies and a request can be any size. Add tower_http RequestBodyLimitLayer to this
+      router. (A handler that takes Json<Request> does honour DefaultBodyLimit.)
+    patterns:
+      - pattern-regex: '\bpost\(\s*(?:\w+::)*\w*graphql\w*\s*\)(?!(?:(?!\n\})[\s\S])*RequestBodyLimitLayer)'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: unchecked-redirect-target
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      The caller can choose where this redirect goes. Starting with '/' is not enough
+      ('//evil.example' does too), and nor is putting an origin in front
+      ('.evil.example'). Parse it, and accept only a path on this origin.
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-regex: '\b\w+\.starts_with\(\s*(?:''/''|"/")\s*\)(?=\s*(?:\)|=>|\{))'
+              - pattern-inside:
+                  pattern-regex: '(?ms)^(?:pub(?:\([^)]*\))? )?(?:async )?fn \w+(?:(?!^\}).)*?Redirect::(?:to|temporary|permanent)\((?:(?!^\}).)*^\}'
+          - pattern-regex: 'format!\(\s*"\{\w*(?:base|origin)\w*\}\{\}"\s*,\s*\w+\.\w*(?:dest|return|redirect|next)\w*'
+          - pattern-regex: '"\w*(?:redirect_?uri|dest_?uri|return_?to)\w*"\s*:\s*(?:q|query|params|body)\.\w+'
+          - pattern-regex: 'Redirect::\w+\(\s*&?(?:q|query|params)\.\w+'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: verifier-fails-open
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      With this setting missing, the check passes for everyone, or for anyone who knows
+      the default. Refuse the request, or refuse to start.
+    patterns:
+      - pattern-either:
+          - pattern-regex: 'if\s+[\w.]*(?:secret|key|token)\w*\.is_empty\(\)\s*\{[^}]*?return\s+true\s*;'
+          - pattern-regex: '\b(?:verify_token|\w*secret|signing_key)\s*(?:\.(?:clone|as_deref)\(\)\s*)*\.unwrap_or(?:_else)?\(\s*(?:\|\|\s*)?"[^"]+"'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: mcp-tool-without-annotations
+    languages: [rust]
+    severity: WARNING
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Without hints a client can't tell a tool that reads from one that deletes. Add
+      annotations(read_only_hint = true), or destructive_hint for one that changes things.
+    patterns:
+      - pattern-regex: '#\[tool\((?:(?!\)\]|\bannotations\s*\()[\s\S])*\)\]'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
   # ── Panics and async ───────────────────────────────────────────────────────
   - id: unwrap-outside-tests
     languages: [rust]
     severity: ERROR
     paths:
-      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
     message: >-
       Panics at runtime. Return the error with ?, or if it truly cannot fail use
       .expect("why it cannot fail").
@@ -129,14 +266,22 @@ rules:
       - pattern-not: $M.lock().unwrap()
       - pattern-not: $M.read().unwrap()
       - pattern-not: $M.write().unwrap()
+      - pattern-not: $C.wait(...).unwrap()
+      # A fixed literal fails in the first test that touches it, or never.
+      - pattern-not: Regex::new("...").unwrap()
+      - pattern-not: regex::Regex::new("...").unwrap()
+      - pattern-not: Selector::parse("...").unwrap()
+      - pattern-not: scraper::Selector::parse("...").unwrap()
+      - pattern-not: |
+          "...".parse().unwrap()
       - pattern-not-inside:
-          pattern-regex: '(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
 
   - id: blocking-call-in-async
     languages: [rust]
     severity: ERROR
     paths:
-      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
     message: >-
       Blocks the runtime thread, and every other request on it. Use the tokio
       equivalent or tokio::task::spawn_blocking.
@@ -151,7 +296,7 @@ rules:
       - pattern-not-inside: tokio::task::spawn_blocking(...)
       - pattern-not-inside: spawn_blocking(...)
       - pattern-not-inside:
-          pattern-regex: '(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
 
   - id: std-lock-held-across-await
     languages: [rust]
@@ -184,12 +329,126 @@ rules:
           ...
           <... $F.await ...>;
 
+  - id: string-sliced-at-byte-length
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Panics when the cut lands inside a multi-byte character. Use
+      s.chars().take(n).collect::<String>(), or s.get(..n).
+    patterns:
+      - pattern-regex: 'if\s+(\w+)\.len\(\)\s*>=?\s*(\w+)\s*\{[\s\S]{0,120}?&\1\[\s*\.\.\s*\2\s*\]'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: stream-error-ends-loop
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      An error looks like the end of the stream here, so a truncated or oversized upload
+      (or a failed row) is treated as complete. Use
+      while let Some(x) = s.next_field().await? { .. }.
+    patterns:
+      - pattern-regex: 'while\s+let\s+Ok\(\s*Some\([^)]*\)\s*\)\s*=\s*[^{;]*\.(?:next_field|try_next|chunk|next)\(\)\s*\.await'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: joinset-loop-stops-on-panic
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      One panicked task ends this loop: the other results are lost and dropping the set
+      aborts the rest, with nothing logged. Match the Result inside the loop.
+    patterns:
+      - pattern-regex: 'while\s+let\s+Some\(\s*Ok\([^=]*=\s*[\w.]+\.join_next\(\)\s*\.await'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: child-timeout-without-kill-on-drop
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      The timeout drops the future but leaves the process running. Add
+      .kill_on_drop(true) to the command.
+    patterns:
+      - pattern-either:
+          - pattern: tokio::time::timeout($D, $C)
+          - pattern: timeout($D, $C)
+      - metavariable-regex:
+          metavariable: $C
+          regex: '(?s)^(?!.*kill_on_drop\(true\)).*Command::new.*\.(output|status)\(\)'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: redis-stored-multiplexed-connection
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      A MultiplexedConnection never reconnects, so once the server restarts every command
+      fails until this process does too. Keep a redis::aio::ConnectionManager.
+    # A struct field or enum variant that holds one.
+    patterns:
+      - pattern-regex: '(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?\w+(?:\s*:\s*|\()(?:\w+::|\w+<)*MultiplexedConnection\b[^\n;{]*,\s*$'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: redis-timeout-disabled
+    languages: [rust]
+    severity: WARNING
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      With no timeout, a dead server hangs the command and any health check that uses it.
+      If the default is too short, set a longer one.
+    patterns:
+      - pattern-regex: '\.set_(?:response|connection)_timeout\(\s*None\s*\)'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: aws-sdk-error-display
+    languages: [rust]
+    severity: WARNING
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      SdkError prints only "service error" or "dispatch failure", and into_service_error()
+      turns a timeout into "unhandled error", so logs lose the cause and retry code that
+      reads the text never matches. Use DisplayErrorContext(&e), or match on the error.
+    patterns:
+      - pattern-regex: '\.send\(\)(?:\s*\.traced\([^\n]*\))?\s*\.await(?:(?!\.send\(\)|DisplayErrorContext|aws_err|sdk_err|as_service_error|\n    \})[\s\S]){0,220}?(?:\{(?:e|err|abort_err)\}"|\be\.to_string\(\)|into_service_error\(\)\))'
+      - pattern-inside:
+          pattern-regex: '(?s)\A.*?(?:aws_sdk_|::traced::(?:bedrock|s3)).*\Z'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: rows-dropped-on-decode-error
+    languages: [rust]
+    severity: WARNING
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      A row that doesn't decode disappears, and the caller sees a shorter list with no error.
+      Collect into a Result, or log each row that is skipped.
+    patterns:
+      - pattern-regex: 'filter_map\(\s*\|[^|]*\|\s*serde_json::from_(?:value|str|slice)(?:::<[^;()]*>)?\([^;]{0,60}?\)\s*\.ok\(\)\s*\)'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
   # ── Secrets ────────────────────────────────────────────────────────────────
   - id: non-constant-time-secret-compare
     languages: [rust]
     severity: ERROR
     paths:
-      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
     message: >-
       == on a secret leaks how much of it matched through timing. Use
       Mac::verify_slice or subtle::ConstantTimeEq.
@@ -210,7 +469,7 @@ rules:
                   metavariable: $B
                   regex: '(?i)^&?\*?(\w+(\(\))?\.)*\w*(hmac|signature|api_key|password|secret|_mac|digest)(\.as_\w+\(\)|\[\.\.\])?$'
       - pattern-not-inside:
-          pattern-regex: '(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
 
   - id: api-key-header-compared-with-equals
     languages: [rust]
@@ -228,7 +487,7 @@ rules:
     languages: [rust]
     severity: ERROR
     paths:
-      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
     message: >-
       A constant nonce breaks ChaCha20-Poly1305 and AES-GCM as soon as a key is
       reused. Generate one per message with Nonce::generate().
@@ -239,13 +498,13 @@ rules:
           - pattern: Nonce::from_slice(&[$N; $LEN])
           - pattern: Nonce::from([$N; $LEN])
       - pattern-not-inside:
-          pattern-regex: '(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
 
   - id: non-crypto-rng
     languages: [rust]
     severity: ERROR
     paths:
-      exclude: ["*_tests.rs", "tests.rs", "test_*.rs", "**/tests/**"]
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
     message: Predictable generator. Use the OS RNG for keys, nonces and tokens.
     patterns:
       - pattern-either:
@@ -253,4 +512,19 @@ rules:
           - pattern: SmallRng::$F(...)
           - pattern: rand::rngs::SmallRng::$F(...)
       - pattern-not-inside:
-          pattern-regex: '(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: rng-failure-ignored
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      If the generator fails, the buffer stays all zeros and becomes the id or token.
+      Return the error.
+    patterns:
+      - pattern-either:
+          - pattern-regex: 'getrandom::\w+\([^;]*?\)\s*\.(?:unwrap_or_default\(\)|ok\(\)\s*;)'
+          - pattern-regex: 'let\s+_\s*=\s*getrandom::\w+\('
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'

@@ -74,6 +74,13 @@ else
     own=(.opengrep/rules)
     configs+=(--config .opengrep/rules)
   fi
+  # Migrations that have run can't be edited (sqlx checks each file's checksum at
+  # startup), not even to silence a finding, so a service can list them here.
+  if [ -f .opengrep/applied-migrations ]; then
+    while read -r m; do
+      if [ -n "$m" ]; then configs+=(--exclude "$m"); fi
+    done < .opengrep/applied-migrations
+  fi
   targets=()
   for t in src Dockerfile migrations config.json; do
     if [ -e "$t" ]; then targets+=("$t"); fi
