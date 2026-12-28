@@ -68,6 +68,16 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
+### v0.54.0 — opt-in Opengrep rule classes
+
+**Drop-in from v0.53.0: bump the version; the library is unchanged.** Not shown by the compiler, for a service that runs `opengrep/run.sh` in CI:
+- New: `opengrep/classes/`, rules for one kind of service each. None runs until the service names it in
+  `.opengrep/classes` (see `opengrep/README.md`). A service with its own copy of such a rule can then delete it.
+- Stricter: `debug-on-secret-struct` knows `code_verifier`, and `actix-literal-route-after-wildcard` also sees
+  paths with an earlier parameter.
+- Quieter: `sqlx-dynamic-sql` allows a comment inside `format!(` and skips inline test modules, and
+  `update-returning-fetch-one` no longer matches across two functions.
+
 ### v0.53.0 — 24 more shared Opengrep rules
 
 **Drop-in from v0.52.0: bump the version; the library is unchanged.** For a service that runs `opengrep/run.sh` in CI, which fails on warnings as well as errors:
@@ -858,7 +868,7 @@ test; loosening a rule is a deliberate, reviewed decision.
 ## Opengrep rules
 
 `opengrep/` holds the rules this repo and the services share; `opengrep/README.md` says which file is for
-what. `opengrep/run.sh --self test` and `--self scan` run them here. CI runs both on every push, and
+what. Rules that suit only some services are in `opengrep/classes/`, which a service opts into. `opengrep/run.sh --self test` and `--self scan` run them here. CI runs both on every push, and
 `publish.yml` runs them before publishing. `git config core.hooksPath .githooks` also runs them before each
 push. **A new or stricter rule can fail a service's CI when it bumps hs-utils: list it in the migration
 note.** A regex rule that passes the engine's match limit reports nothing and no error, so run a new one over

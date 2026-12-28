@@ -1,0 +1,17 @@
+# Class "missing-row-204": the service answers 204 No Content, not 404, for a missing row.
+rules:
+  - id: missing-row-status
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Callers read 204 No Content as "no such row" and treat a 404 as a failed call.
+      Answer HttpResponse::NoContent().
+    patterns:
+      - pattern-either:
+          - pattern: HttpResponse::NotFound()
+          - pattern: ErrorNotFound(...)
+          - pattern: actix_web::error::ErrorNotFound(...)
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'

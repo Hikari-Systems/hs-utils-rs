@@ -1,0 +1,23 @@
+# Class "closed-errors": a 500 says nothing about its cause; the detail goes to the log.
+rules:
+  - id: raw-error-in-response
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Sends the error's own text to the caller. A Postgres error names tables and
+      constraints and can quote the row. Log it, and answer a 500 with no detail.
+    patterns:
+      - pattern-either:
+          - pattern: actix_web::error::ErrorInternalServerError
+          - pattern: ErrorInternalServerError(...)
+          - pattern: $R.body($E.to_string())
+          - pattern: $R.json($E.to_string())
+          - patterns:
+              - pattern: $R.body(format!("$TEXT", ...))
+              - metavariable-regex:
+                  metavariable: $TEXT
+                  regex: '.*\{(?:e|err|error)(?::[^}]*)?\}'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'

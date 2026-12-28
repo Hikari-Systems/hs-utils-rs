@@ -1,0 +1,65 @@
+# Class "api": an actix-web service whose routes all sit behind hs_utils::middleware::ApiKey.
+rules:
+  - id: api-routes-outside-key-scope
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Mount routes::configure inside web::scope("/api").wrap(ApiKey(..)), or in
+      web::scope("") with the same wrap. Anywhere else every route answers
+      without a key.
+    patterns:
+      - pattern-either:
+          - pattern: $S.configure(routes::configure)
+          - pattern: $S.configure(crate::routes::configure)
+          - pattern: routes::configure(...)
+      - pattern-not: web::scope("...").wrap(ApiKey(...)).configure(routes::configure)
+      - pattern-not: web::scope("...").wrap(hs_utils::middleware::ApiKey(...)).configure(routes::configure)
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: route-after-empty-scope
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      web::scope("") takes every request that reaches it, so what is registered
+      after it is never served: /healthcheck would answer 401 and the container go
+      unhealthy. Register it before the scope.
+    pattern-either:
+      - pattern: $APP.service(web::scope("").wrap(...).configure(...)).route(...)
+      - pattern: $APP.service(web::scope("").wrap(...).configure(...)).service(...)
+
+  - id: instrument-without-skip-all
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Without skip_all, #[instrument] records every argument on the span, so ids,
+      tokens and request bodies reach the trace store. Add skip_all and list the
+      fields you want.
+    patterns:
+      - pattern-regex: '#\[(?:tracing::)?instrument(?:\]|\((?![^\]]*\bskip_all\b)[^\]]*\])'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: unclamped-limit
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      The caller picks this limit. A huge one reads the whole table on a pooled
+      connection, and a negative one is an SQL error and a 500. Clamp it.
+    patterns:
+      - pattern-either:
+          - pattern: $Q.limit.unwrap_or(...)
+          - pattern: $Q.limit.unwrap_or_default()
+      - pattern-not-inside: $X.clamp(...)
+      - pattern-not-inside: clamp_limit(...)
+      - pattern-not-inside: |
+          let $L = $Q.limit.unwrap_or(...);
+          if !$RANGE.contains(&$L) { ... }
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'

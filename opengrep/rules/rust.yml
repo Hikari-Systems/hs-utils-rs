@@ -32,11 +32,14 @@ rules:
               - metavariable-regex:
                   metavariable: $SQL
                   regex: (?s)^&?\s*(std::)?format!
+      # Test modules may build SQL for throwaway databases.
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
       # Not when everything interpolated is a SCREAMING_CASE constant, inline or as
       # an argument, whether built in place or in a let just above.
       - metavariable-regex:
           metavariable: $SQL
-          regex: '(?s)^(?!&?\s*(?:std::)?format!\s*\(\s*r?#*"(?:[^"{}\\]|\\.|\{\{|\}\}|\{\}|\{[A-Z][A-Z0-9_]*\})*"#*\s*(?:,\s*(?:\w+::)*[A-Z][A-Z0-9_]*\s*)*,?\s*\)\s*$)'
+          regex: '(?s)^(?!&?\s*(?:std::)?format!\s*\(\s*(?://[^\n]*\n\s*)*r?#*"(?:[^"{}\\]|\\.|\{\{|\}\}|\{\}|\{[A-Z][A-Z0-9_]*\})*"#*\s*(?:,\s*(?:\w+::)*[A-Z][A-Z0-9_]*\s*)*,?\s*\)\s*$)'
       - pattern-not-inside:
           patterns:
             - pattern: |
@@ -44,7 +47,7 @@ rules:
                 ...
             - metavariable-regex:
                 metavariable: $BUILT
-                regex: '(?s)^&?\s*(?:std::)?format!\s*\(\s*r?#*"(?:[^"{}\\]|\\.|\{\{|\}\}|\{\}|\{[A-Z][A-Z0-9_]*\})*"#*\s*(?:,\s*(?:\w+::)*[A-Z][A-Z0-9_]*\s*)*,?\s*\)\s*$'
+                regex: '(?s)^&?\s*(?:std::)?format!\s*\(\s*(?://[^\n]*\n\s*)*r?#*"(?:[^"{}\\]|\\.|\{\{|\}\}|\{\}|\{[A-Z][A-Z0-9_]*\})*"#*\s*(?:,\s*(?:\w+::)*[A-Z][A-Z0-9_]*\s*)*,?\s*\)\s*$'
 
   - id: sqlx-select-star
     languages: [rust]
@@ -120,7 +123,7 @@ rules:
       as a 500. Use fetch_optional and answer for the missing row.
     # Only on a pool: inside a transaction the row was usually locked first.
     patterns:
-      - pattern-regex: '"\s*UPDATE\b[^;]*?\bWHERE\b[^;]*?\bRETURNING\b[^;]*?\.fetch_one\(\s*(?:pool|&\w+\.(?:pool|db))\s*\)'
+      - pattern-regex: '"\s*UPDATE\b(?:(?!\bfn\s)[^;])*?\bWHERE\b(?:(?!\bfn\s)[^;])*?\bRETURNING\b(?:(?!\bfn\s)[^;])*?\.fetch_one\(\s*(?:pool|&\w+\.(?:pool|db))\s*\)'
       - pattern-not-inside:
           pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
 
@@ -133,7 +136,7 @@ rules:
     # Secret-looking field names whose type can hold the value itself.
     # Written to stay cheap: past its match limit the engine reports nothing at all.
     pattern-either:
-      - pattern-regex: (?s)#\[derive\([^)]*\bDebug\b[^)]*\)\](?:\s*(?:#\[[^\]]*\]|//[^\n]*))*\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+[^{;(]*\{(?:[^}]*?[\n,])??[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:\w*(?:password|passphrase|passcode|private_key|secret_access_key|client_secret|signing_secret|webhook_secret|webhook_key|_secret_key|signing_key|encryption_key|hash_key|hmac_key|id_token|api_key|access_token|refresh_token|bearer_token|auth_token|session_token|bot_token|hook_token|verify_token|_dek)|\w*plaintext\w*|secret|secret_salt|encrypted_secret|credentials_json|p256dh)\s*:\s*(?:Option<\s*)?(?:String|Vec<u8>|&)
+      - pattern-regex: (?s)#\[derive\([^)]*\bDebug\b[^)]*\)\](?:\s*(?:#\[[^\]]*\]|//[^\n]*))*\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+[^{;(]*\{(?:[^}]*?[\n,])??[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:\w*(?:password|passphrase|passcode|private_key|secret_access_key|client_secret|signing_secret|webhook_secret|webhook_key|_secret_key|signing_key|encryption_key|hash_key|hmac_key|id_token|api_key|access_token|refresh_token|bearer_token|auth_token|session_token|bot_token|hook_token|code_verifier|verify_token|_dek)|\w*plaintext\w*|secret|secret_salt|encrypted_secret|credentials_json|p256dh)\s*:\s*(?:Option<\s*)?(?:String|Vec<u8>|&)
       # secret_key beside a secret_arn is the name of an entry, not its value.
       - pattern-regex: (?s)#\[derive\([^)]*\bDebug\b[^)]*\)\](?:\s*(?:#\[[^\]]*\]|//[^\n]*))*\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+[^{;(]*\{(?![^}]*\bsecret_arn\b)(?:[^}]*?[\n,])??[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?secret_key\s*:\s*(?:Option<\s*)?(?:String|Vec<u8>|&)
 
@@ -155,7 +158,7 @@ rules:
     message: >-
       This literal route is registered after a wildcard for the same method and
       depth, so the wildcard takes its requests. Register the literal one first.
-    pattern-regex: '"((?:/[^"/{}]+)*)/\{[^}"/]+\}"\s*,\s*web::(\w+)\(\)(?:(?!\bfn\b)[\s\S])*?"\1/[^"/{}]+"\s*,\s*web::\2\(\)'
+    pattern-regex: '"((?:/[^"/]+)*)/\{[^}"/]+\}"\s*,\s*web::(\w+)\(\)(?:(?!\bfn\b)[\s\S])*?"\1/[^"/{}]+"\s*,\s*web::\2\(\)'
 
   - id: permissive-cors
     languages: [rust]

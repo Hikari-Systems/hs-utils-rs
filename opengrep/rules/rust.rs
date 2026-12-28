@@ -34,6 +34,22 @@ fn constants_only(id: &str) {
     sqlx::query(AssertSqlSafe(one));
 }
 
+fn comment_inside_format(id: &str) {
+    // ok: sqlx-dynamic-sql
+    sqlx::query(AssertSqlSafe(format!(
+        // Every column, in the struct's order.
+        "SELECT {THREAD_COLUMNS} FROM thread WHERE id = $1"
+    ))).bind(id);
+}
+
+#[cfg(test)]
+mod throwaway_database {
+    async fn create(admin: &PgPool, name: &str) {
+        // ok: sqlx-dynamic-sql
+        sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {name}"))).execute(admin).await.unwrap();
+    }
+}
+
 fn select_star() {
     // ruleid: sqlx-select-star
     sqlx::query_as::<_, Thread>("SELECT * FROM thread");
@@ -110,6 +126,13 @@ pub struct LeakyTelephony {
     pub auth_token: String,
 }
 
+// ruleid: debug-on-secret-struct
+#[derive(Debug, Clone)]
+pub struct LeakyPkce {
+    pub state: String,
+    pub code_verifier: String,
+}
+
 // ok: debug-on-secret-struct
 #[derive(Debug, Serialize)]
 pub struct NameOfASecret {
@@ -167,6 +190,14 @@ async fn update_one(pool: &PgPool, id: Uuid) -> Result<Option<Thread>> {
     // ok: update-returning-fetch-one
     let b = sqlx::query_as::<_, Thread>("UPDATE thread SET seen = true WHERE id = $1 RETURNING id").bind(id).fetch_optional(pool).await?;
     Ok(b)
+}
+
+const RENAME: &str = "UPDATE thread SET title = $2 WHERE id = $1 RETURNING id"
+    ;
+
+async fn count(pool: &PgPool) -> Result<i64> {
+    // ok: update-returning-fetch-one
+    sqlx::query_scalar("SELECT count(*) FROM thread").fetch_one(pool).await
 }
 
 // ── HTTP surface ──
@@ -274,6 +305,12 @@ fn other_method_or_depth(cfg: &mut web::ServiceConfig) {
     cfg.route("/thread/{id}", web::get().to(get))
         .route("/thread/draft", web::post().to(draft))
         .route("/thread/byUser/{id}", web::get().to(by_user));
+}
+
+fn wildcard_first_below_a_parameter(cfg: &mut web::ServiceConfig) {
+    // ruleid: actix-literal-route-after-wildcard
+    cfg.route("/user/{id}/thread/{thread_id}", web::get().to(get))
+        .route("/user/{id}/thread/draft", web::get().to(draft));
 }
 
 fn cors() {

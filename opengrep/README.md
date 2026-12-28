@@ -5,6 +5,7 @@
 | `rules/rust.yml` | sqlx, actix-web, panics, async and secrets | services and hs-utils |
 | `rules/hs-utils-usage.yml` | calling hs-utils instead of redoing what it does | services |
 | `rules/service-files.yml` | `Dockerfile`, migrations and `config.json` | services |
+| `classes/*.yml` | one kind of service each (see [Rule classes](#rule-classes)) | services that opt in |
 | `internal/*.yml` | examples in hs-utils' own docs and rustdoc | hs-utils |
 
 A warning is a likelier false alarm than an error, but `run.sh scan` fails on both.
@@ -45,6 +46,31 @@ checksums at startup and refuses to start. When a service adopts these rules, li
 ```bash
 ls migrations > .opengrep/applied-migrations
 ```
+
+## Rule classes
+
+Some rules hold only for a certain kind of service. Each file in `classes/` is one kind, and a service names the
+ones that fit it in `.opengrep/classes`, one per line (`#` starts a comment line):
+
+```
+api
+api-scope
+postgres
+```
+
+| Class | For a service that | Rules |
+|---|---|---|
+| `api` | serves every route behind `middleware::ApiKey` | `api-routes-outside-key-scope`, `route-after-empty-scope`, `instrument-without-skip-all`, `unclamped-limit` |
+| `api-scope` | mounts its routes in `web::scope("/api")` | `api-prefix-in-routes` |
+| `postgres` | owns a Postgres schema | `naive-timestamp-in-row`, `int-literal-decoded-as-i64`, `conflict-do-nothing-fetch-one`, `join-locked-without-of`, `claim-without-skip-locked`, `migration-breaks-running-version`, `migration-without-lock-timeout`, `write-without-where`, `transaction-lock-on-pool`, `database-error-read-as-empty` |
+| `missing-row-204` | answers 204, not 404, for a missing row | `missing-row-status` |
+| `closed-errors` | never sends an error's own text to the caller | `raw-error-in-response` |
+| `private-paths` | has a route with a token or other private value in its path | `server-without-path-redactor` |
+| `credentials-elsewhere` | keeps credentials in a secret store and only their ids here | `credential-in-row`, `credential-column` |
+| `graph-read` | reads a Cypher graph with vector search | `cypher-quoted-placeholder`, `vector-score-descending`, `vecf32-wrapped-twice`, `embedding-projected`, `embedding-input-type-not-query`, `graph-query-without-compact` |
+
+An unknown name stops the run. A rule belongs in a class when several services need it but others are right to break
+it. If every service needs it, it goes in `rules/`; if one does, in that service's `.opengrep/rules`.
 
 ## False positives
 

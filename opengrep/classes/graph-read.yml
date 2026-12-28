@@ -1,0 +1,80 @@
+# Class "graph-read": a read API over a Cypher graph with vector search.
+rules:
+  - id: cypher-quoted-placeholder
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      A '{placeholder}' between quotes puts the raw value in the query: a quote in it
+      ends the string, so O'Brien fails and a caller can add Cypher. Bind the value,
+      or drop the quotes and pass it through a function that quotes and escapes.
+    patterns:
+      - pattern-regex: '(?:\bMATCH \(|\bMERGE \(|queryNodes)[^"]*(?:=|<>|:|\bIN|\bCONTAINS|\bWITH|,)\s*''\{\w*\}'''
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: vector-score-descending
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      The vector index score is a cosine distance, so the nearest rows have the lowest
+      score and DESC returns the worst matches first. Use ORDER BY score ASC.
+    patterns:
+      - pattern-regex: 'vector\.queryNodes[^"]*ORDER BY score DESC'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: vecf32-wrapped-twice
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      vecf32_literal already returns vecf32([..]). Wrapping it again makes a query the
+      graph rejects, so this search fails every time. Use the placeholder as it is.
+    patterns:
+      - pattern-regex: 'vecf32\(\{[^;]*\bvecf32_literal\('
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: embedding-projected
+    languages: [rust]
+    severity: WARNING
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Returning .embedding sends about a thousand floats per row through the driver and
+      into the response. Leave it out of the projection.
+    patterns:
+      - pattern-regex: '\bRETURN\b[^"]*\b\w+\.embedding\b'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: embedding-input-type-not-query
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Stored text is embedded as a document and search text as a query. Any other
+      input_type here gives valid vectors that rank badly, with no error.
+    patterns:
+      - pattern-regex: '"input_type":\s*"(?!query"|search_query")[^"]*"'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: graph-query-without-compact
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Without --compact FalkorDB turns lists and maps into text, which can't be split
+      back when an item holds a comma. Add .arg("--compact") to the command.
+    patterns:
+      - pattern-regex: 'cmd\("GRAPH\.(?:RO_)?QUERY"\)(?:(?!arg\("--compact"\)|\n    \}|\n\})[\s\S])*\n(?:    )?\}'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'

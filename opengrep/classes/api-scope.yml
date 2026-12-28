@@ -1,0 +1,21 @@
+# Class "api-scope": routes are mounted inside web::scope("/api"), so routes/ leaves the prefix out.
+rules:
+  - id: api-prefix-in-routes
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      routes/ is mounted under /api, so this path is served at /api/api/.. and
+      callers get a 404. Drop the prefix.
+    paths:
+      include: ["src/routes/**", "**/classes/api-scope.rs"]
+      exclude: ["*_tests.rs", "tests.rs"]
+    patterns:
+      - pattern-either:
+          - pattern: $C.route("$PATH", ...)
+          - pattern: web::resource("$PATH")
+          - pattern: web::scope("$PATH")
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: ^/?api(/|$)
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'

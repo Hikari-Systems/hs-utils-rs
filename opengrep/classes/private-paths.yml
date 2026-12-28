@@ -1,0 +1,17 @@
+# Class "private-paths": some route carries a token, phone number or other private value in its path.
+rules:
+  - id: server-without-path-redactor
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      The request span records the whole path, so the private value in it reaches the
+      trace store. Call hs_utils::otel::set_path_redactor(..) before the server runs.
+    patterns:
+      - pattern: hs_utils::server::run(...)
+      - pattern-not-inside: |
+          hs_utils::otel::set_path_redactor(...);
+          ...
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'

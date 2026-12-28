@@ -1,0 +1,126 @@
+# Class "postgres": a service that owns a Postgres schema through sqlx.
+rules:
+  - id: naive-timestamp-in-row
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      sqlx won't decode TIMESTAMPTZ into NaiveDateTime: every read fails, and an
+      INSERT .. RETURNING fails after the row was written. Use DateTime<Utc>.
+    patterns:
+      - pattern-regex: '#\[derive\([^)]*\bFromRow\b[^)]*\)\](?:\s*(?:#\[[^\]]*\]|//[^\n]*))*\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+\s*\{[^}]*?:\s*(?:Option<\s*)?(?:chrono::)?NaiveDateTime\b'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: int-literal-decoded-as-i64
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Postgres returns a bare integer literal as INT4, which sqlx won't decode as
+      i64, so this always fails: a health check reports the database down when it is
+      up. Use an untyped query, or i32.
+    pattern-regex: '<\s*_\s*,\s*\(?\s*(?:Option<\s*)?i64\b[^"]{0,20}\(\s*"\s*SELECT\s+\d+\s*"'
+
+  - id: conflict-do-nothing-fetch-one
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      ON CONFLICT DO NOTHING returns no row when the row is already there, so
+      fetch_one fails with RowNotFound and a retried request gets an error for
+      something that exists. Use fetch_optional and answer None with the stored row.
+    patterns:
+      - pattern-regex: '"[^"]*\bON\s+CONFLICT\b[^"]*\bDO\s+NOTHING\b[^"]*\bRETURNING\b[^"]*"(?:(?!\bfn\s)[^;])*?\.fetch_one\('
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: join-locked-without-of
+    languages: [rust]
+    severity: WARNING
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Without OF, this locks the row of every joined table too, so requests that
+      only share a parent row wait for each other and can deadlock. Name the row to
+      hold, as in FOR UPDATE OF a.
+    patterns:
+      - pattern: |
+          "$SQL"
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?is).*\bJOIN\b(?:(?!\bFOR\s+(?:NO\s+KEY\s+)?(?:UPDATE|SHARE)\b).)*\bFOR\s+(?:NO\s+KEY\s+)?(?:UPDATE|SHARE)\b(?!\s+OF\b)
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: claim-without-skip-locked
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Two nodes claiming at once: the second waits for the first, then finds its rows
+      taken and comes back with too few or none. Add SKIP LOCKED to the FOR UPDATE.
+    patterns:
+      - pattern: |
+          "$SQL"
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?is).*\bLIMIT\s+(?!1\b)[^;]*\bFOR\s+UPDATE\b(?!(?:\s+OF\s+\w+)?\s+SKIP\s+LOCKED)
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: migration-breaks-running-version
+    languages: [regex]
+    severity: WARNING
+    paths:
+      include: ["*.sql"]
+    message: >-
+      During a rolling deploy the old version still uses this schema, and its queries
+      name every column. Dropping or renaming one, or adding a NOT NULL one without a
+      default, makes them fail. Add columns as nullable or with a DEFAULT, and drop
+      one only a release after the code stopped using it.
+    pattern-regex: '(?mi)^(?!\s*--)[^\n;]*?\b(?:DROP\s+(?:COLUMN|TABLE)\b|RENAME\s+(?:COLUMN|TO)\b|ADD\s+COLUMN\b(?=[^;,]*\bNOT\s+NULL\b)(?![^;,]*\bDEFAULT\b))[^;,]*'
+
+  - id: migration-without-lock-timeout
+    languages: [regex]
+    severity: WARNING
+    paths:
+      include: ["*.sql"]
+    message: >-
+      ALTER TABLE waits behind any open transaction on the table, and every later
+      query then waits behind the ALTER, on the nodes still serving too. Put
+      SET LOCAL lock_timeout = '10s'; before it, so the migration fails instead.
+    patterns:
+      - pattern-regex: '(?mi)^\s*ALTER\s+TABLE\b'
+      - pattern-not-inside:
+          pattern-regex: '(?is)\bSET\s+LOCAL\s+lock_timeout\b.*\Z'
+
+  - id: write-without-where
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Without a WHERE this changes or deletes every row in the table. Add one. If
+      every row is meant, say so in a nosemgrep comment.
+    patterns:
+      - pattern-regex: '"\s*(?:UPDATE\s+[\w.{}]+(?:\s+(?:AS\s+)?\w+)?\s+SET|DELETE\s+FROM)\b(?:(?!\bWHERE\b)(?:[^"\\]|\\.))*"'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
+  - id: transaction-lock-on-pool
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      pg_advisory_xact_lock and SELECT ... FOR UPDATE last until their transaction
+      ends. Run on the pool, that is as soon as the statement does, so nothing is
+      locked. Run it on the transaction that does the work.
+    pattern-regex: '"(?:[^"]*\bpg_advisory_xact_lock\b[^"]*|\s*SELECT\b[^"]*\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b[^"]*)"(?:(?!\bfn\s)[^;])*?\.(?:execute|fetch_\w+)\(\s*&?(?:\w+\.)*pool\s*\)'
+
+  - id: database-error-read-as-empty
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      A failed query is read here as "no rows", so an outage looks like missing data.
+      Return the error with ?.
+    pattern-regex: '\.fetch_(?:all|optional|one)\([^;]*?\)\s*\.await\s*\.(?:unwrap_or_default\(\)|unwrap_or\(|ok\(\)|unwrap_or_else\(\s*\|_\|)'

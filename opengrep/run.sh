@@ -64,7 +64,7 @@ command=${1:-}
 
 if $self; then
   cd "$here/.."
-  own=(opengrep/rules opengrep/internal)
+  own=(opengrep/rules opengrep/classes opengrep/internal)
   configs=(--config opengrep/rules/rust.yml --config opengrep/internal --exclude opengrep)
   targets=(src README.md CLAUDE.md docs)
 else
@@ -73,6 +73,17 @@ else
   if [ -d .opengrep/rules ]; then
     own=(.opengrep/rules)
     configs+=(--config .opengrep/rules)
+  fi
+  # Rule classes this service opts into, one per line (see README.md).
+  if [ -f .opengrep/classes ]; then
+    while read -r c || [ -n "$c" ]; do
+      case "$c" in ''|'#'*) continue ;; esac
+      if [ ! -f "$here/classes/$c.yml" ]; then
+        echo "opengrep/run.sh: no rule class '$c' in this hs-utils version" >&2
+        exit 1
+      fi
+      configs+=(--config "$here/classes/$c.yml")
+    done < .opengrep/classes
   fi
   # Migrations that have run can't be edited (sqlx checks each file's checksum at
   # startup), not even to silence a finding, so a service can list them here.
