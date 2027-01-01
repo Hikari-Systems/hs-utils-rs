@@ -71,7 +71,7 @@ impl MetadataState {
             auth_cfg,
             asm_cache,
             clients,
-            http: reqwest::Client::new(),
+            http: crate::http_client::client(),
         }
     }
 }

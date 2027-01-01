@@ -349,7 +349,7 @@ impl WebLogin {
             cfg: Arc::new(cfg),
             store,
             resolver,
-            http: reqwest::Client::new(),
+            http: crate::http_client::client(),
         }
     }
 
@@ -2255,6 +2255,36 @@ mod tests {
             Some("/other"),
             "a second flow still in flight must move across with it"
         );
+    }
+
+    /// A provider that goes quiet during the token exchange fails the login
+    /// with an answer, and leaves the session as it was so a retry can work.
+    #[tokio::test]
+    async fn a_token_endpoint_that_goes_quiet_fails_the_login() {
+        let peer = crate::http_client::test_stall::silent().await;
+        let mut c = cfg();
+        c.token_url = format!("{}/token", peer.base);
+        let store = Arc::new(CountingStore::new());
+        let mut seeded = Session::default();
+        seeded.redirects.insert("st-1".into(), "/dash".into());
+        store.inner.store("pre-login-sid", &seeded).await.unwrap();
+        let resolver = Arc::new(KratosUserResolver::new(
+            "http://kratos.invalid:4434",
+            "https://h.example.com/",
+            false,
+        ));
+        let app = WebLogin::with_store(c, resolver, store.clone()).callback_router();
+        let req = Request::get("/oauth2/callback?code=auth-code&state=st-1")
+            .header(header::COOKIE, "hs_session=pre-login-sid")
+            .body(Body::empty())
+            .unwrap();
+        let resp = peer.gives_up_after(20, app.oneshot(req)).await.unwrap();
+
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("token exchange failed"), "{body:?}");
+        let kept = store.inner.load("pre-login-sid").await.unwrap().expect("the session is kept");
+        assert!(kept.redirects.contains_key("st-1"), "the login can be retried");
     }
 
     // ─── A store that is down (HIK-241) ────────────────────────────────────

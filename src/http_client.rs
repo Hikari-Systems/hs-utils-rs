@@ -147,6 +147,35 @@ pub async fn send_with(request: RequestBuilder, opts: TraceOptions) -> reqwest::
     }
 }
 
+/// The client behind this crate's own calls (login, token checks, the webhook
+/// and proxy modules). `reqwest::Client::new()` has no time limit, so a peer
+/// that accepts a connection and then goes quiet would hold the caller, and
+/// whoever is waiting to log in, for ever.
+///
+/// The limit covers one request, from connecting to the last byte of the body.
+/// A `.timeout(..)` on the request overrides it.
+#[cfg(any(test, feature = "mcp-auth", feature = "avatar-hook"))]
+pub(crate) fn client() -> reqwest::Client {
+    client_builder(std::time::Duration::from_secs(20))
+        .build()
+        // What `Client::new()` does too: only a broken TLS setup gets here.
+        .expect("the TLS backend is compiled in and the options are constants")
+}
+
+/// [`client`]'s settings with a given total limit, so a test needn't wait 20 s.
+#[cfg(any(test, feature = "mcp-auth", feature = "avatar-hook"))]
+fn client_builder(total: std::time::Duration) -> reqwest::ClientBuilder {
+    use std::time::Duration;
+    reqwest::Client::builder()
+        .timeout(total)
+        // Includes the DNS lookup. glibc waits 5 s before it retries a lost
+        // query, so a shorter limit would fail a lookup about to succeed.
+        .connect_timeout(Duration::from_secs(6))
+        // Drop an idle connection before the far end is likely to, rather than
+        // send a request down one it has just closed.
+        .pool_idle_timeout(Duration::from_secs(2))
+}
+
 // ── response body size ──────────────────────────────────────────────────────
 //
 // `http.response.body.size` on the client span (and, through the metrics layer,
@@ -674,5 +703,117 @@ mod tests {
         let caller = &spans[0].span_context;
         let want = format!("traceparent: 00-{}-{}-01", caller.trace_id(), caller.span_id());
         assert!(req.contains(&want), "want {want} in {req}");
+    }
+
+    /// The peer accepts, reads the request and never answers: the call fails
+    /// at the limit. A short limit and the real clock.
+    #[tokio::test]
+    async fn a_peer_that_never_answers_is_a_timeout() {
+        let limit = std::time::Duration::from_millis(200);
+        let client = client_builder(limit).build().unwrap();
+        let peer = super::test_stall::silent().await;
+        let started = std::time::Instant::now();
+        let call = send(client.get(format!("{}/x", peer.base)));
+        let err = tokio::time::timeout(std::time::Duration::from_secs(10), call)
+            .await
+            .expect("the client has no time limit")
+            .unwrap_err();
+        assert!(err.is_timeout(), "{err:?}");
+        assert!(started.elapsed() >= limit, "failed before the limit, so not because of it");
+    }
+
+    /// The limits [`client`] ships with: the total one by running into it, the
+    /// connect one (which would need a peer that drops packets) by reading it.
+    #[tokio::test]
+    async fn the_shared_client_gives_up_after_20_seconds() {
+        let peer = super::test_stall::silent().await;
+        let call = send(client().get(format!("{}/x", peer.base)));
+        let err = peer.gives_up_after(20, call).await.unwrap_err();
+        assert!(err.is_timeout(), "{err:?}");
+        let built = format!("{:?}", client_builder(std::time::Duration::from_secs(20)));
+        assert!(built.contains("connect_timeout: 6s"), "{built}");
+    }
+
+    /// The limit covers the body as well as the wait for the headers.
+    #[tokio::test]
+    async fn a_body_that_stalls_is_a_timeout() {
+        let peer = super::test_stall::silent_after_headers().await;
+        let url = format!("{}/x", peer.base);
+        let call = async { send(client().get(url)).await?.bytes().await };
+        let err = peer.gives_up_after(20, call).await.unwrap_err();
+        assert!(err.is_timeout(), "{err:?}");
+    }
+}
+
+/// A peer that takes a request and then goes quiet, for the tests of each
+/// module that calls out.
+#[cfg(test)]
+pub(crate) mod test_stall {
+    use std::future::Future;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::oneshot;
+
+    pub(crate) struct Peer {
+        pub(crate) base: String,
+        quiet: oneshot::Receiver<()>,
+        /// A subscriber on this test's thread. Calls made without one race the
+        /// tests that read spans: tracing caches, per call site and for the
+        /// whole process, whether anyone is listening.
+        _subscriber: tracing::subscriber::DefaultGuard,
+    }
+
+    /// Accepts, reads the request, answers nothing.
+    pub(crate) async fn silent() -> Peer {
+        start(b"").await
+    }
+
+    /// Answers 200 and the start of a JSON body, then nothing more.
+    pub(crate) async fn silent_after_headers() -> Peer {
+        start(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 500\r\n\r\n{").await
+    }
+
+    async fn start(reply: &'static [u8]) -> Peer {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, quiet) = oneshot::channel();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let _ = sock.read(&mut buf).await.unwrap();
+            sock.write_all(reply).await.unwrap();
+            let _ = tx.send(());
+            // Hold the connection open: closing it would be an answer.
+            std::future::pending::<()>().await;
+        });
+        let _subscriber = crate::telemetry::test_capture::install(&crate::telemetry::test_capture::capture());
+        Peer { base, quiet, _subscriber }
+    }
+
+    impl Peer {
+        /// Run `call` against this peer and require it to end `secs` seconds
+        /// after the peer goes quiet. Nothing waits that long: once the peer is
+        /// quiet only timers are left, so the clock is paused and tokio jumps
+        /// to the next one.
+        pub(crate) async fn gives_up_after<F: Future>(self, secs: u64, call: F) -> F::Output {
+            let mut call = std::pin::pin!(call);
+            let quiet = async {
+                self.quiet.await.expect("the peer got no request");
+                // Let the caller read what the peer did send.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            };
+            tokio::select! {
+                _ = &mut call => panic!("the call ended before the peer went quiet"),
+                _ = quiet => {}
+            }
+            tokio::time::pause();
+            let started = tokio::time::Instant::now();
+            let out = tokio::time::timeout(Duration::from_secs(600), call).await.expect("the call has no time limit");
+            // The time already spent before the pause comes off the limit.
+            let took = started.elapsed();
+            let limit = Duration::from_secs(secs);
+            assert!(took <= limit && took + Duration::from_secs(3) > limit, "gave up after {took:?}, not {limit:?}");
+            out
+        }
     }
 }

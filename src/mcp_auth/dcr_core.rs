@@ -216,3 +216,29 @@ async fn mark_skip_consent(cfg: &HydraDcrProxyConfig, client_id: &str) {
         ),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_client::test_stall::silent;
+
+    /// An authorization server that goes quiet is a 502, after the shared limit.
+    #[tokio::test]
+    async fn an_upstream_that_goes_quiet_is_a_502() {
+        let peer = silent().await;
+        let cfg = HydraDcrProxyConfig::new(peer.base.clone(), vec!["https://h.example.com/mcp".into()]);
+        let resp = peer.gives_up_after(20, forward_register(&cfg, b"{}")).await;
+        assert_eq!(resp.status, 502);
+    }
+
+    /// A caller's own client is used as it is: its limit, not the shared one.
+    #[tokio::test]
+    async fn with_client_keeps_the_callers_limit() {
+        let peer = silent().await;
+        let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(45)).build().unwrap();
+        let audiences = vec!["https://h.example.com/mcp".into()];
+        let cfg = HydraDcrProxyConfig::with_client(peer.base.clone(), audiences, client);
+        let resp = peer.gives_up_after(45, forward_register(&cfg, b"{}")).await;
+        assert_eq!(resp.status, 502);
+    }
+}

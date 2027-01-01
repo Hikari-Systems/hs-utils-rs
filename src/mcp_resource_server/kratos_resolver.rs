@@ -79,7 +79,7 @@ pub struct ReqwestKratosFetcher {
 
 impl ReqwestKratosFetcher {
     pub fn new(admin_url: impl Into<String>) -> Self {
-        Self::with_client(admin_url, reqwest::Client::new())
+        Self::with_client(admin_url, crate::http_client::client())
     }
 
     pub fn with_client(admin_url: impl Into<String>, client: reqwest::Client) -> Self {
@@ -403,5 +403,22 @@ mod tests {
         r.resolve(&p).await.unwrap();
         // Fallback fetch only happened on the first (uncached) resolve.
         assert_eq!(fetcher.calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A Kratos that goes quiet is "no identity", after the shared limit.
+    #[tokio::test]
+    async fn a_kratos_that_goes_quiet_is_no_identity() {
+        let peer = crate::http_client::test_stall::silent().await;
+        let f = ReqwestKratosFetcher::new(peer.base.clone());
+        assert!(peer.gives_up_after(20, f.fetch("id-1")).await.is_none());
+    }
+
+    /// A caller's own client is used as it is: its limit, not the shared one.
+    #[tokio::test]
+    async fn with_client_keeps_the_callers_limit() {
+        let peer = crate::http_client::test_stall::silent().await;
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(45)).build().unwrap();
+        let f = ReqwestKratosFetcher::with_client(peer.base.clone(), client);
+        assert!(peer.gives_up_after(45, f.fetch("id-1")).await.is_none());
     }
 }

@@ -70,18 +70,6 @@ fn guarded_nest(key: String, inner: Router) -> Router {
     Router::new().nest("/api", inner.layer(ApiKeyLayer::new(key))).route("/public", get(b))
 }
 
-fn clients() -> Result<()> {
-    // ruleid: http-client-without-timeout
-    reqwest::Client::new();
-    // ruleid: http-client-without-timeout
-    reqwest::Client::builder().user_agent("x").build()?;
-    // ok: http-client-without-timeout
-    reqwest::Client::builder().user_agent("x").timeout(D).build()?;
-    // ok: http-client-without-timeout
-    reqwest::Client::builder().read_timeout(D).build()?;
-    Ok(())
-}
-
 async fn opaque(c: &reqwest::Client, url: &str) -> Result<()> {
     // ruleid: opaque-url-in-error
     c.get(url).send_traced_opaque().await?;

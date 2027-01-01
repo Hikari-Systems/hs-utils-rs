@@ -446,6 +446,18 @@ async fn tokio_lock(m: &tokio::sync::Mutex<u8>) {
     fetch().await;
 }
 
+fn clients() -> Result<()> {
+    // ruleid: http-client-without-timeout
+    reqwest::Client::new();
+    // ruleid: http-client-without-timeout
+    reqwest::Client::builder().user_agent("x").build()?;
+    // ok: http-client-without-timeout
+    reqwest::Client::builder().user_agent("x").timeout(D).build()?;
+    // ok: http-client-without-timeout
+    reqwest::Client::builder().read_timeout(D).build()?;
+    Ok(())
+}
+
 // ── Secrets ──
 fn compares(stored_hmac: &[u8], got: &[u8], api_key: &str, given: &str, name: &str) {
     // ruleid: non-constant-time-secret-compare

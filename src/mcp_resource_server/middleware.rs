@@ -143,3 +143,55 @@ pub(super) fn unauthorized_for(resource: &str, error_code: &str) -> Response {
     }
     resp
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_client::test_stall::silent;
+    use crate::mcp_resource_server::{apply_mcp_auth, McpAuthStores};
+    use axum::{routing::get, Router};
+    use tower::ServiceExt as _;
+
+    /// The authorization server at `auth_server`, every store in memory.
+    fn state(auth_server: &str) -> (Router, AuthState) {
+        let cfg: McpAuthConfig = serde_json::from_value(json!({
+            "resourceServerUrl": "https://h.example.com/mcp",
+            "expectedAudience": "https://h.example.com/mcp",
+            "supportedScopes": "mcp:read",
+            "enableDcr": "false",
+        }))
+        .unwrap();
+        let cfg = Arc::new(cfg.with_runtime(Some(auth_server.into()), None, None, None, None));
+        let resolver = Arc::new(KratosUserResolver::new("http://kratos.invalid:4434", "https://h.example.com/", false));
+        apply_mcp_auth(cfg, McpAuthStores::in_memory(), resolver)
+    }
+
+    /// The signing keys can't be fetched because the authorization server went
+    /// quiet: the token check answers 401, after the 10 s `jwks` sets.
+    #[tokio::test]
+    async fn a_token_check_that_times_out_is_a_401() {
+        let peer = silent().await;
+        let (_, state) = state(&peer.base);
+        let app = Router::new()
+            .route("/mcp", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn_with_state(state, auth_middleware));
+        // {"alg":"RS256","kid":"k1"} and {}: the check stops at the keys.
+        let req = Request::get("/mcp")
+            .header(header::AUTHORIZATION, "Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.e30.c2ln")
+            .body(Body::empty())
+            .unwrap();
+        let resp = peer.gives_up_after(10, app.oneshot(req)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert!(resp.headers().contains_key("www-authenticate"));
+    }
+
+    /// The metadata proxy answers its upstream error, after the shared limit.
+    #[tokio::test]
+    async fn a_metadata_fetch_that_times_out_is_an_upstream_error() {
+        let peer = silent().await;
+        let (router, _) = state(&peer.base);
+        let req = Request::get("/.well-known/oauth-authorization-server").body(Body::empty()).unwrap();
+        let resp = peer.gives_up_after(20, router.oneshot(req)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+    }
+}

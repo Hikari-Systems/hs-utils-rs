@@ -41,7 +41,7 @@ src/
   telemetry.rs     — always on: client_span / record_outcome / record_error / record_failure / set_span_times, query redaction, and the
                      metrics facade (count, up_down, register_gauges) the feature-gated modules call
   http_client.rs   — send() / SendTraced / TraceOptions: reqwest 0.12 in a client span (a level, a
-                     recorded path), + traceparent with `otel`
+                     recorded path), + traceparent with `otel`; client(): the crate's own client, with time limits
   graphql_otel.rs  — OtelExtension (async-graphql), re-exported by `otel` (otel-graphql) and `controller`
   otel/            — feature `otel`: init() (traces + metrics + per-layer filters, QuietLayer), propagation;
     metrics.rs       instruments, the gauge CATALOG, and the span → metrics layer
@@ -67,6 +67,29 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 ---
 
 ## Migrating consumers
+
+### v0.55.0 — this crate's own HTTP calls have a time limit
+
+**Drop-in from v0.54.0: bump the version; nothing to change.** The clients inside `web_login`, `hydra_bridge`,
+`avatar_hook`, `mcp_auth` and `mcp_resource_server` had no time limit, so a peer that accepted a connection and
+then went quiet held the login or the token check for ever. They now share one client: 20 s for a whole request,
+body included, 6 s to connect (DNS included), and idle connections are dropped after 2 s.
+
+Not shown by the compiler:
+- **Calls that used to wait can now fail with a timeout.** The caller sees what any other failed call gives it: a
+  400 from the login callback, a 401 from a token check, a 500 from the consent bridge, a 502 from the
+  client-registration and metadata proxies, `None` from a Kratos lookup, `upload_failed` from the avatar hook.
+- **The limit is per request.** A login or a token check that makes several calls can take several times 20 s.
+- **A write that timed out may still have been done** by the far end (a client registration, an avatar upload).
+- `WebLogin::access_token` treats a token refresh that timed out like any failed one: it drops the stored tokens.
+  `KratosUserResolver` caches the profile without the missing details for its usual 5 minutes.
+- Signing-key fetches keep their own 10 s. A client passed to `ReqwestKratosFetcher::with_client` or
+  `HydraDcrProxyConfig::with_client` is used as it is, so give it a `.timeout(..)`.
+- The log line of a timed-out call may say only `error sending request`; the error on its span says `timeout`.
+- A data-service answer whose body breaks off is now logged as a failed request, not read as an empty body.
+- Errors from reading a login, consent or logout answer, or a picture, no longer include the URL.
+- The Opengrep rule `http-client-without-timeout` moved from `hs-utils-usage.yml` to `rust.yml`, so this
+  repo's own scan runs it too. Services run both files: nothing changes for them.
 
 ### v0.54.0 — opt-in Opengrep rule classes
 
@@ -798,6 +821,8 @@ The bounds require `actix-service` and `actix-http` as direct dependencies becau
   with `otel` writes `traceparent`. That header is what makes a controller's trace continue into the data service
   it calls; a bare `.send()` starts an unconnected root on the other side. `clippy.toml` disallows
   `RequestBuilder::send` here, so `cargo clippy` flags a regression; consumers should carry the same file.
+- **A client this crate builds for itself is `http_client::client()`**, never `Client::new()`, which waits for
+  ever on a peer that goes quiet. Test a new caller against `http_client::test_stall`, which doesn't take 20 s.
 - **A URL that is its own credential** (a webhook, a user-supplied target): `.send_traced_opaque()`, which records
   the origin only. **A path segment that is a credential** on an outbound call (a session id the far end treats as
   a bearer): `.send_traced_with(TraceOptions::new().path("/api/x/{id}"))`, which records the template. On the server

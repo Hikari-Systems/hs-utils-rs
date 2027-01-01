@@ -64,7 +64,7 @@ impl AvatarHook {
     pub fn new(cfg: AvatarHookConfig) -> Self {
         Self {
             cfg: Arc::new(cfg),
-            http: Client::new(),
+            http: crate::http_client::client(),
         }
     }
 
@@ -177,6 +177,7 @@ impl AvatarHook {
         let bytes = resp
             .bytes()
             .await
+            .map_err(reqwest::Error::without_url)
             .context("avatar body read failed")?
             .to_vec();
         let mime = content_type.unwrap_or_else(|| format!("image/{extension}"));
@@ -416,5 +417,21 @@ mod tests {
         assert!(denied.contains(&base), "the origin is kept: {denied}");
         let rec = cap.lock().unwrap().clone();
         assert!(!rec.iter().any(|(_, v)| v.contains("SECRET")), "the picture URL reached a span: {rec:?}");
+    }
+
+    /// A picture host that goes quiet ends the download, before or after its
+    /// headers, and the error still keeps the URL to itself.
+    #[tokio::test]
+    async fn a_picture_host_that_goes_quiet_is_an_error_without_the_url() {
+        use crate::http_client::test_stall::{silent, silent_after_headers};
+        for peer in [silent().await, silent_after_headers().await] {
+            let url = format!("{}/a/PATHSECRET?sig=QUERYSECRET", peer.base);
+            let hook = hook();
+            let e = peer.gives_up_after(20, hook.download_and_store(&url)).await.unwrap_err();
+            tokio::time::resume();
+            let timed_out = e.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_timeout);
+            assert!(timed_out, "{e:#}");
+            assert!(!format!("{e:#}").contains("SECRET"), "the picture URL leaked into the error: {e:#}");
+        }
     }
 }

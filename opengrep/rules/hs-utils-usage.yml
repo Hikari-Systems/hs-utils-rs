@@ -96,27 +96,6 @@ rules:
       - pattern-not-inside:
           pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
 
-  - id: http-client-without-timeout
-    languages: [rust]
-    severity: WARNING
-    paths:
-      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
-    message: >-
-      reqwest has no default timeout, so a peer that accepts and then stalls holds the
-      request for ever. Build the client with .timeout(..), or .read_timeout(..) for
-      streams. A timeout on one request still overrides it.
-    patterns:
-      - pattern-either:
-          - pattern: reqwest::Client::new()
-          - pattern: Client::new()
-          - patterns:
-              - pattern-either:
-                  - pattern: reqwest::Client::builder(). ... .build()
-                  - pattern: Client::builder(). ... .build()
-              - pattern-not-regex: '\.(timeout|read_timeout)\('
-      - pattern-not-inside:
-          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
-
   - id: opaque-url-in-error
     languages: [rust]
     severity: WARNING

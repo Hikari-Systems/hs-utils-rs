@@ -57,7 +57,7 @@ impl HydraBridge {
     pub fn new(cfg: HydraBridgeConfig) -> Self {
         Self {
             cfg: Arc::new(cfg),
-            http: Client::new(),
+            http: crate::http_client::client(),
         }
     }
 
@@ -92,8 +92,9 @@ impl HydraBridge {
     //
     // Every call here carries a login/consent/logout challenge in its query.
     // The span redacts query values, but a reqwest error's text is the full
-    // URL, and the handlers log the error chain (`{e:#}`) — so each send
-    // drops the URL from its error (`without_url`) before it is wrapped.
+    // URL, and the handlers log the error chain (`{e:#}`) — so each send and
+    // each body read drops the URL from its error (`without_url`) before it is
+    // wrapped.
 
     async fn get_login_request(&self, challenge: &str) -> Result<LoginRequest> {
         let resp = self
@@ -105,7 +106,7 @@ impl HydraBridge {
             .map_err(reqwest::Error::without_url)
             .context("Hydra getOAuth2LoginRequest failed")?;
         ensure_ok(resp.status(), "getOAuth2LoginRequest")?;
-        resp.json().await.context("Hydra login request decode")
+        resp.json().await.map_err(reqwest::Error::without_url).context("Hydra login request decode")
     }
 
     async fn accept_login_request(
@@ -123,7 +124,7 @@ impl HydraBridge {
             .map_err(reqwest::Error::without_url)
             .context("Hydra acceptOAuth2LoginRequest failed")?;
         ensure_ok(resp.status(), "acceptOAuth2LoginRequest")?;
-        resp.json().await.context("Hydra accept-login decode")
+        resp.json().await.map_err(reqwest::Error::without_url).context("Hydra accept-login decode")
     }
 
     async fn get_consent_request(&self, challenge: &str) -> Result<ConsentRequest> {
@@ -136,7 +137,7 @@ impl HydraBridge {
             .map_err(reqwest::Error::without_url)
             .context("Hydra getOAuth2ConsentRequest failed")?;
         ensure_ok(resp.status(), "getOAuth2ConsentRequest")?;
-        resp.json().await.context("Hydra consent request decode")
+        resp.json().await.map_err(reqwest::Error::without_url).context("Hydra consent request decode")
     }
 
     async fn accept_consent_request(
@@ -154,7 +155,7 @@ impl HydraBridge {
             .map_err(reqwest::Error::without_url)
             .context("Hydra acceptOAuth2ConsentRequest failed")?;
         ensure_ok(resp.status(), "acceptOAuth2ConsentRequest")?;
-        resp.json().await.context("Hydra accept-consent decode")
+        resp.json().await.map_err(reqwest::Error::without_url).context("Hydra accept-consent decode")
     }
 
     async fn reject_consent_request(
@@ -172,7 +173,7 @@ impl HydraBridge {
             .map_err(reqwest::Error::without_url)
             .context("Hydra rejectOAuth2ConsentRequest failed")?;
         ensure_ok(resp.status(), "rejectOAuth2ConsentRequest")?;
-        resp.json().await.context("Hydra reject-consent decode")
+        resp.json().await.map_err(reqwest::Error::without_url).context("Hydra reject-consent decode")
     }
 
     async fn accept_logout_request(&self, challenge: &str) -> Result<RedirectTo> {
@@ -185,7 +186,7 @@ impl HydraBridge {
             .map_err(reqwest::Error::without_url)
             .context("Hydra acceptOAuth2LogoutRequest failed")?;
         ensure_ok(resp.status(), "acceptOAuth2LogoutRequest")?;
-        resp.json().await.context("Hydra accept-logout decode")
+        resp.json().await.map_err(reqwest::Error::without_url).context("Hydra accept-logout decode")
     }
 
     // ── Kratos ──────────────────────────────────────────────────────────────
@@ -706,5 +707,27 @@ mod tests {
         let rec = cap.lock().unwrap().clone();
         assert!(!rec.iter().any(|(_, v)| v.contains("SECRET")), "the challenge reached a span: {rec:?}");
         assert!(rec.iter().any(|(k, v)| k == "url.full" && v.ends_with("login_challenge=<redacted>")), "{rec:?}");
+    }
+
+    /// Hydra going quiet, before or after its headers, ends in an error the
+    /// handlers can answer with, and that error says nothing of the challenge.
+    #[tokio::test]
+    async fn a_hydra_that_goes_quiet_is_an_error_without_the_challenge() {
+        use crate::http_client::test_stall::{silent, silent_after_headers};
+        for peer in [silent().await, silent_after_headers().await] {
+            let b = HydraBridge::new(HydraBridgeConfig {
+                hydra_admin_url: peer.base.clone(),
+                kratos_public_url: String::new(),
+                kratos_admin_url: String::new(),
+                accounts_host: String::new(),
+                auth_host: String::new(),
+                claims_namespace: String::new(),
+            });
+            let e = peer.gives_up_after(20, b.get_login_request("chal_SECRET")).await.unwrap_err();
+            tokio::time::resume();
+            let timed_out = e.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_timeout);
+            assert!(timed_out, "{e:#}");
+            assert!(!format!("{e:#}").contains("SECRET"), "the challenge leaked into the error: {e:#}");
+        }
     }
 }

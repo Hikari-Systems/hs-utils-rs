@@ -70,7 +70,7 @@ pub struct ReqwestTransport {
 impl Default for ReqwestTransport {
     fn default() -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: crate::http_client::client(),
         }
     }
 }
@@ -95,12 +95,15 @@ impl ReqwestTransport {
             Some(r) => TraceOptions::new().path(r),
             None => TraceOptions::new(),
         };
-        match req.send_traced_with(opts).await {
-            Ok(resp) => {
-                let status = resp.status().as_u16();
-                let bytes = resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
-                Some((status, bytes))
-            }
+        // The body too: one that stalls or breaks off is a failed request, not
+        // an empty answer.
+        let answer = async {
+            let resp = req.send_traced_with(opts).await?;
+            let status = resp.status().as_u16();
+            Ok::<_, reqwest::Error>((status, resp.bytes().await?.to_vec()))
+        };
+        match answer.await {
+            Ok(answer) => Some(answer),
             Err(err) => {
                 // `without_url`: a reqwest error's text carries the full URL,
                 // which is what `route` is standing in for.
@@ -556,5 +559,17 @@ mod tests {
         let b = s.get("https://as/.well-known", 1234).await.unwrap();
         assert_eq!(b["issuer"], "i");
         assert!(t.calls.lock().unwrap()[0].1.contains("ttlMs=1234"));
+    }
+
+    /// A data service that goes quiet is a failed request, and so is one that
+    /// stalls partway through a 200: not a 200 with an empty body.
+    #[tokio::test]
+    async fn a_data_service_that_goes_quiet_is_a_failed_request() {
+        use crate::http_client::test_stall::{silent, silent_after_headers};
+        for peer in [silent().await, silent_after_headers().await] {
+            let c = McpDataServiceClient::new(peer.base.clone(), "k");
+            assert_eq!(peer.gives_up_after(20, c.req("GET", "/x", None)).await, None);
+            tokio::time::resume();
+        }
     }
 }

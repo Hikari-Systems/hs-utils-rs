@@ -45,7 +45,7 @@ impl HydraDcrProxyConfig {
             // Consent-exempt by default; callers opt out via
             // `with_skip_consent(false)`.
             skip_consent: true,
-            client: reqwest::Client::new(),
+            client: crate::http_client::client(),
         }
     }
 

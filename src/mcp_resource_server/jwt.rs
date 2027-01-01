@@ -100,7 +100,8 @@ impl JwtVerifier {
             jwks_url_override,
             expected_audience: expected_audience.into(),
             clock_skew_seconds,
-            http: reqwest::Client::new(),
+            // `jwks` sets its own, shorter limit on each request.
+            http: crate::http_client::client(),
         }
     }
 
