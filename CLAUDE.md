@@ -70,10 +70,10 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
-### Unreleased — `egress`, and a rule against hand-written config loaders
+### v0.57.0 — `egress`, and a rule against hand-written config loaders
 
-New feature `egress`: `egress::EgressPolicy`, for fetching a URL someone else supplied. Nothing existing changes.
-A service with a guard of its own can replace it: `policy.client(builder, max_redirects)` covers the URL, DNS and
+**Drop-in from v0.56.0: bump the version; nothing existing changes.** New feature `egress`: `egress::EgressPolicy`, for
+fetching a URL someone else supplied. A service with a guard of its own can replace it: `policy.client(builder, max_redirects)` covers the URL, DNS and
 redirects, `allow_internal` is the local-stack exception, and `refusal_in` finds a refusal in a reqwest error.
 Compare the rules before you do: this one also refuses 6to4, Teredo and NAT64 forms of an internal address, but it
 accepts a user name, password or fragment in the URL.
