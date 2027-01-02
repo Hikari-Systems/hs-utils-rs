@@ -40,7 +40,16 @@ It scans `src`, `crates` (a workspace's members), `Dockerfile`, `migrations` and
 Rules for one service only go in its own `.opengrep/rules`; `run.sh` picks them up.
 
 `run.sh` can't see that a file is test support when only its parent says so (`#[cfg(test)] mod x;`).
-Exclude it: `run.sh scan --exclude fake_client.rs`.
+Name it `*_tests.rs` or move it into a `tests/` folder (`#[path = "tests/fake_client.rs"] mod fake_client;`): the
+rules that are only noise in tests skip both, and the rest still apply. Don't use `--exclude` for this: it turns
+off every rule for that file, secret detection included.
+
+With a `tests/` folder under `src`, also add a `.semgrepignore` at the repo root, even one with only a comment.
+Without it, Opengrep's built-in list skips every `tests/` folder and no rule runs there at all.
+
+Test code that breaks a service's own rule on purpose, such as SQL that forces a state the service never writes,
+goes in a small file of its own. List that file under `paths: exclude` in just the rules it breaks, and say why at
+the top of the file.
 
 A migration that has already run must never change, not even to add a `nosemgrep` comment: sqlx compares
 checksums at startup and refuses to start. When a service adopts these rules, list the ones it has:
