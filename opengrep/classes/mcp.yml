@@ -1,0 +1,12 @@
+# Class "mcp": an MCP server whose tools call other services over HTTP.
+rules:
+  - id: request-error-keeps-url
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      A reqwest error's text ends with the URL it called, and tool errors are shown to the
+      client, so an internal host name or a key in the query reaches it. Write the From by
+      hand and store err.without_url().
+    pattern-regex: '#\[from\]\s*(?:reqwest::Error|source:\s*reqwest::Error)\b'

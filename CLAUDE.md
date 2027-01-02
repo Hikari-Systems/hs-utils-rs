@@ -68,6 +68,14 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
+### v0.56.0 — Opengrep classes for controllers and MCP servers, and workspaces
+
+**Drop-in from v0.55.0: bump the version; the library is unchanged.** Not shown by the compiler, for a service that runs `opengrep/run.sh` in CI:
+- New classes, off until named in `.opengrep/classes`: `controller` (`raw-error-in-graphql`), `mcp`
+  (`request-error-keeps-url`) and `outbound-paths` (`path-segment-not-encoded`).
+- `run.sh scan` also scans `crates/`. A workspace with no top-level `src` was not scanned before, or only its
+  `Dockerfile` and `config.json` were, so its first run can report a lot.
+
 ### v0.55.0 — this crate's own HTTP calls have a time limit
 
 **Drop-in from v0.54.0: bump the version; nothing to change.** The clients inside `web_login`, `hydra_bridge`,

@@ -35,6 +35,8 @@ git clone -q --depth 1 --branch "v$version" https://github.com/Hikari-Systems/hs
 "$RUNNER_TEMP/hs-utils/opengrep/run.sh" scan --sarif-output opengrep.sarif
 ```
 
+It scans `src`, `crates` (a workspace's members), `Dockerfile`, `migrations` and `config.json`.
+
 Rules for one service only go in its own `.opengrep/rules`; `run.sh` picks them up.
 
 `run.sh` can't see that a file is test support when only its parent says so (`#[cfg(test)] mod x;`).
@@ -65,6 +67,9 @@ postgres
 | `postgres` | owns a Postgres schema | `naive-timestamp-in-row`, `int-literal-decoded-as-i64`, `conflict-do-nothing-fetch-one`, `join-locked-without-of`, `claim-without-skip-locked`, `migration-breaks-running-version`, `migration-without-lock-timeout`, `write-without-where`, `transaction-lock-on-pool`, `database-error-read-as-empty` |
 | `missing-row-204` | answers 204, not 404, for a missing row | `missing-row-status` |
 | `closed-errors` | never sends an error's own text to the caller | `raw-error-in-response` |
+| `controller` | answers GraphQL to browsers | `raw-error-in-graphql` |
+| `mcp` | serves MCP tools that call other services | `request-error-keeps-url` |
+| `outbound-paths` | puts ids it was given into the paths it requests | `path-segment-not-encoded` |
 | `private-paths` | has a route with a token or other private value in its path | `server-without-path-redactor` |
 | `credentials-elsewhere` | keeps credentials in a secret store and only their ids here | `credential-in-row`, `credential-column` |
 | `graph-read` | reads a Cypher graph with vector search | `cypher-quoted-placeholder`, `vector-score-descending`, `vecf32-wrapped-twice`, `embedding-projected`, `embedding-input-type-not-query`, `graph-query-without-compact` |

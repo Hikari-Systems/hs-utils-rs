@@ -1,0 +1,17 @@
+# Class "controller": a GraphQL service for browsers, in front of other services.
+rules:
+  - id: raw-error-in-graphql
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Sends the error's own text to the browser. From a failed call that names an internal
+      service and can quote its answer. Map it to an error with a fixed message and a code
+      (extensions.code), and log the detail.
+    patterns:
+      # An error that goes on to get a code is the mapping function itself.
+      - pattern-regex: '\bError::new\(\s*(?:\w+\.to_string\(\)|format!\(\s*"\{(?:e|err|error)(?::[^}]*)?\}"\s*\)|format!\(\s*"\{\}"\s*,\s*(?:e|err|error)\s*\))\s*\)(?!\s*\.extend_with)'
+      - pattern-not-regex: 'io::Error::new'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'

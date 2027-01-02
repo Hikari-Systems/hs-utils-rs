@@ -1,0 +1,17 @@
+# Class "outbound-paths": a service that puts ids it was given into the paths it requests.
+rules:
+  - id: path-segment-not-encoded
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      A value with a '/', '?' or '..' in it changes which path is requested, so a caller can
+      reach another endpoint with this service's key. Percent-encode each segment.
+    patterns:
+      # "{base}/studies/{id}": a base, a fixed path, then a bare name as a segment.
+      - pattern-either:
+          - pattern-regex: 'format!\(\s*"\{[^}"]*\}/(?:[\w.-]+/)+\{(?!\w*(?:enc|seg)\w*\})[a-z_]\w*\}'
+          - pattern-regex: 'format!\(\s*"\{\}/(?:[\w.-]+/)+\{\}[^"]*"\s*,\s*[\w.]+(?:\([^()]*\))?\s*,\s*&?(?!\w*(?:enc|seg)\w*\s*[,)])[a-z_]\w*\s*[,)]'
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'

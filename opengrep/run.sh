@@ -93,7 +93,7 @@ else
     done < .opengrep/applied-migrations
   fi
   targets=()
-  for t in src Dockerfile migrations config.json; do
+  for t in src crates Dockerfile migrations config.json; do
     if [ -e "$t" ]; then targets+=("$t"); fi
   done
 fi
