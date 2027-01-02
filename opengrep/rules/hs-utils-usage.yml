@@ -29,6 +29,29 @@ rules:
       - pattern: config::File::with_name(...)
       - pattern: config::Environment::with_prefix(...)
 
+  - id: own-config-loader
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      Load config with hs_utils::config::load_layered_value(). It always reads the
+      config.json built into the image and merges ${CONFIG_PATH:-/sandbox}/config.json
+      over it. CONFIG_PATH is that overlay's folder: reading it as the base file lets
+      it replace the image's defaults, and a loader with no overlay ignores the mount.
+    patterns:
+      - pattern-either:
+          - pattern: std::env::var("CONFIG_PATH")
+          - pattern: env::var("CONFIG_PATH")
+          - pattern: std::env::var_os("CONFIG_PATH")
+          - pattern: env::var_os("CONFIG_PATH")
+          - pattern: std::fs::read_to_string("config.json")
+          - pattern: fs::read_to_string("config.json")
+          - pattern: std::fs::read_to_string("/sandbox/config.json")
+          - pattern: fs::read_to_string("/sandbox/config.json")
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'
+
   - id: swallowed-config-error
     languages: [rust]
     severity: ERROR

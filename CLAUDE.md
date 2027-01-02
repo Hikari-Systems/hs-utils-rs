@@ -68,6 +68,14 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
+### Unreleased — a rule against hand-written config loaders
+
+**The library is unchanged.** For a service that runs `opengrep/run.sh` in CI:
+- New in `hs-utils-usage.yml`: `own-config-loader`. It fails a service that reads `CONFIG_PATH`, `config.json` or
+  `/sandbox/config.json` itself. Use `config::load_layered_value()`: the image's `config.json` is always the base, and
+  the overlay merges over it, never replaces it. `CONFIG_PATH` is the overlay's folder, so a script that sets it to a
+  file must stop.
+
 ### v0.56.0 — Opengrep classes for controllers and MCP servers, and workspaces
 
 **Drop-in from v0.55.0: bump the version; the library is unchanged.** Not shown by the compiler, for a service that runs `opengrep/run.sh` in CI:

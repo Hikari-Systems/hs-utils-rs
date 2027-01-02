@@ -17,6 +17,29 @@ fn wrong_loader() {
     config::load();
 }
 
+fn own_loader() -> Result<Value> {
+    // ruleid: own-config-loader
+    let path = std::env::var("CONFIG_PATH").unwrap_or_else(|_| "config.json".to_string());
+    let text = std::fs::read_to_string(&path)?;
+    // ruleid: own-config-loader
+    let overlay = std::fs::read_to_string("/sandbox/config.json")?;
+    merged(&text, &overlay)
+}
+
+fn shared_loader() -> Result<AppConfig> {
+    // ok: own-config-loader
+    let root = hs_utils::config::load_layered_value()?;
+    Ok(serde_json::from_value(root)?)
+}
+
+#[cfg(test)]
+mod config_tests {
+    fn committed() -> String {
+        // ok: own-config-loader
+        std::fs::read_to_string("config.json").unwrap()
+    }
+}
+
 fn swallowed_overlay(path: &str, mut root: Value) {
     if let Ok(text) = std::fs::read_to_string(path) {
         // ruleid: swallowed-config-error
