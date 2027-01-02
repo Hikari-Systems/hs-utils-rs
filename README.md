@@ -265,9 +265,13 @@ let body = egress::read_capped(resp, 5 * 1024 * 1024).await?;
   the redirect itself, where reqwest's `Policy::limited(0)` is an error.
 - `egress::EgressConfig` is the `egress` config block. `allow_internal` takes a comma-separated list of networks, addresses and host names, for a local
   stack (`minio,172.16.0.0/12`). An entry it can't read opens nothing and is logged as an error, so build
-  the policy after logging has started.
-- The `caller-urls` Opengrep class fails a service that builds an HTTP client without the policy.
-- For a client that isn't reqwest, use `policy.parse(url)` and then `policy.resolve(host, port)`.
+  the policy after logging has started. `::/0` opens everything, IPv4 included.
+- The `caller-urls` Opengrep class fails a service that builds a reqwest client without the policy. It can't
+  see another HTTP library, or an unguarded client passed to code that fetches such a URL.
+- For a client that isn't reqwest, use `policy.parse(url)` and make `policy.resolve(host, port)` its resolver, so
+  that a name is checked on every connection. Keep both: such a client connects to an address written in the URL
+  without asking its resolver. With the AWS SDK, implement `aws_smithy_runtime_api::client::dns::ResolveDns`; it
+  gives no port, so pass 0.
 
 ### `middleware` and `server` (feature `web`, actix-web)
 

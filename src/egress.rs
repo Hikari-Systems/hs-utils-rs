@@ -317,6 +317,9 @@ impl EgressPolicy {
             return Err(refused(host).into());
         }
         let addrs = self.lookup(host, port).await?;
+        if addrs.is_empty() {
+            return Err(std::io::Error::other("the name has no address").into());
+        }
         let ok = |ip| named || if internal { self.in_allowed_net(ip) } else { self.allows(ip) };
         if addrs.iter().all(|a| ok(a.ip())) { Ok(addrs) } else { Err(refused(host).into()) }
     }
@@ -590,6 +593,12 @@ mod tests {
             Err(ResolveError::Refused(Refusal::NotPublic)) => false,
             Err(e) => panic!("{host}: {e:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_name_with_no_address_is_a_failed_lookup() {
+        let got = with_dns(EgressPolicy::public_only(), "empty.test", &[]).resolve("empty.test", 443).await;
+        assert!(matches!(got, Err(ResolveError::Lookup(_))), "{got:?}");
     }
 
     #[tokio::test]
