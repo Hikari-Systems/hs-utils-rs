@@ -29,6 +29,15 @@ use std::sync::Arc;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{ClientBuilder, Method, RequestBuilder, Response, Url};
+use serde::Deserialize;
+
+/// The `egress` block of a service's config.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EgressConfig {
+    /// For [`EgressPolicy::allow_internal`]: the local stack's own hosts. Empty anywhere else.
+    pub allow_internal: String,
+}
 
 // ── Refusals ────────────────────────────────────────────────────────────────
 
@@ -54,15 +63,20 @@ impl Refusal {
             Refusal::NotPublic => "not_public",
         }
     }
+
+    /// The text for whoever sent the URL.
+    pub fn message(self) -> &'static str {
+        match self {
+            Refusal::Invalid => "the URL is not valid",
+            Refusal::Scheme => "the URL's scheme is not allowed",
+            Refusal::NotPublic => "the URL is not a public address",
+        }
+    }
 }
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Refusal::Invalid => "the URL is not valid",
-            Refusal::Scheme => "the URL's scheme is not allowed",
-            Refusal::NotPublic => "the URL is not a public address",
-        })
+        f.write_str(self.message())
     }
 }
 
@@ -317,7 +331,8 @@ impl EgressPolicy {
 
     /// Build a client held to this policy, following at most `max_redirects` (0 returns the redirect
     /// itself). Set timeouts on `builder`: reqwest has none of its own. Its resolver, redirect policy
-    /// and proxy are replaced; a proxy would look names up where this can't see.
+    /// and proxy are replaced; a proxy would look names up where this can't see, so `HTTPS_PROXY` has no
+    /// effect. No `Referer` is sent: a redirect would pass on the whole first URL, signature included.
     ///
     /// On a redirect to another host reqwest drops `Authorization` and `Cookie`, but not headers of
     /// your own such as an API key. Use 0 when sending one.
@@ -336,12 +351,12 @@ impl EgressPolicy {
                 }
             })
         };
-        let http = builder.no_proxy().redirect(redirects).dns_resolver(Arc::new(self.clone())).build()?;
+        let http = builder.no_proxy().referer(false).redirect(redirects).dns_resolver(Arc::new(self.clone())).build()?;
         Ok(GuardedClient { http, policy: self.clone() })
     }
 }
 
-/// Log which host was refused (never the whole URL, which may hold a credential).
+/// Log which host was refused, so callers needn't (never the whole URL, which may hold a credential).
 fn refused(host: &str) -> Refusal {
     tracing::warn!(server.address = host, "egress refused: not a public address");
     Refusal::NotPublic
@@ -610,6 +625,9 @@ mod tests {
                     let n = sock.read(&mut buf).await.unwrap_or(0);
                     let path = String::from_utf8_lossy(&buf[..n]).split(' ').nth(1).unwrap_or("").to_string();
                     log.lock().unwrap().push(path.clone());
+                    if String::from_utf8_lossy(&buf[..n]).to_lowercase().contains("\r\nreferer:") {
+                        log.lock().unwrap().push("referer".into());
+                    }
                     let to = |url: String| format!("HTTP/1.1 302 Found\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     let answer = match path.as_str() {
                         "/to-literal" => to(format!("http://127.0.0.1:{port}/secret")),
@@ -656,10 +674,12 @@ mod tests {
 
     #[tokio::test]
     async fn redirects_are_followed_up_to_the_limit() {
-        let (port, _) = site().await;
+        let (port, seen) = site().await;
         let url = |path: &str| format!("http://site.test:{port}{path}");
         let resp = client(1).get(&url("/to-ok")).unwrap().send_traced_opaque().await.unwrap();
         assert_eq!(read_capped(resp, 2).await.unwrap(), b"ok");
+        // The first URL may hold a signature, and the next host has no business with it.
+        assert_eq!(*seen.lock().unwrap(), ["/to-ok", "/ok"]);
         let err = client(2).get(&url("/loop")).unwrap().send_traced_opaque().await.unwrap_err();
         assert!(err.is_redirect() && refusal_in(&err).is_none(), "{err:?}");
         assert_eq!(client(0).get(&url("/loop")).unwrap().send_traced_opaque().await.unwrap().status(), 302);

@@ -78,6 +78,7 @@ postgres
 | `closed-errors` | never sends an error's own text to the caller | `raw-error-in-response` |
 | `controller` | answers GraphQL to browsers | `raw-error-in-graphql` |
 | `mcp` | serves MCP tools that call other services | `request-error-keeps-url` |
+| `caller-urls` | fetches URLs someone else supplied | `unguarded-http-client` |
 | `outbound-paths` | puts ids it was given into the paths it requests | `path-segment-not-encoded` |
 | `private-paths` | has a route with a token or other private value in its path | `server-without-path-redactor` |
 | `credentials-elsewhere` | keeps credentials in a secret store and only their ids here | `credential-in-row`, `credential-column` |

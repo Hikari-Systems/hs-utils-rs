@@ -1,0 +1,24 @@
+# Class "caller-urls": a service that fetches URLs a caller, a tenant or a remote document supplied.
+rules:
+  - id: unguarded-http-client
+    languages: [rust]
+    severity: ERROR
+    paths:
+      exclude: ["*_tests.rs", "tests.rs", "**/tests/**", "**/benches/**"]
+    message: >-
+      This client goes wherever a URL leads, internal hosts and cloud metadata included. Build it with
+      `egress::EgressPolicy::client`, which checks the URL, what its name resolves to, and every redirect.
+      If it only calls hosts from this service's own config, say so in a `nosemgrep` comment.
+    patterns:
+      - pattern-either:
+          - pattern: reqwest::Client::new()
+          - pattern: reqwest::Client::builder()
+          - pattern: reqwest::ClientBuilder::new()
+          - pattern: Client::new()
+          - pattern: Client::builder()
+          - pattern: ClientBuilder::new()
+          - pattern: reqwest::get(...)
+          - pattern: $C.unchecked()
+      - pattern-not-inside: $POLICY.client(...)
+      - pattern-not-inside:
+          pattern-regex: '(?ms)^#\[cfg\((?:all\(|any\()?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{.*?^\}'

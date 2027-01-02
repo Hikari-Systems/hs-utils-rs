@@ -259,8 +259,14 @@ let body = egress::read_capped(resp, 5 * 1024 * 1024).await?;
 
 - The client checks the URL, every address its name resolves to, and every redirect, and connects only to
   the addresses it checked. `egress::refusal_in(&err)` tells a refusal from a failed request.
-- `allow_internal` takes a comma-separated list of networks, addresses and host names, for a local
-  stack (`minio,172.16.0.0/12`). An entry it can't read opens nothing and is logged as an error.
+- `refusal.message()` is fixed text that is safe to return to whoever sent the URL. Each refusal is already
+  logged with its host, so you needn't log it again.
+- The client ignores `HTTP_PROXY` and `HTTPS_PROXY` and sends no `Referer`. `max_redirects` of 0 returns
+  the redirect itself, where reqwest's `Policy::limited(0)` is an error.
+- `egress::EgressConfig` is the `egress` config block. `allow_internal` takes a comma-separated list of networks, addresses and host names, for a local
+  stack (`minio,172.16.0.0/12`). An entry it can't read opens nothing and is logged as an error, so build
+  the policy after logging has started.
+- The `caller-urls` Opengrep class fails a service that builds an HTTP client without the policy.
 - For a client that isn't reqwest, use `policy.parse(url)` and then `policy.resolve(host, port)`.
 
 ### `middleware` and `server` (feature `web`, actix-web)

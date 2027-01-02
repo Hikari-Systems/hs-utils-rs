@@ -75,9 +75,11 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 New feature `egress`: `egress::EgressPolicy`, for fetching a URL someone else supplied. Nothing existing changes.
 A service with a guard of its own can replace it: `policy.client(builder, max_redirects)` covers the URL, DNS and
 redirects, `allow_internal` is the local-stack exception, and `refusal_in` finds a refusal in a reqwest error.
-Compare the ranges before you do: this one also refuses 6to4, Teredo and NAT64 forms of an internal address.
+Compare the rules before you do: this one also refuses 6to4, Teredo and NAT64 forms of an internal address, but it
+accepts a user name, password or fragment in the URL.
 
 For a service that runs `opengrep/run.sh` in CI:
+- New class, off until named in `.opengrep/classes`: `caller-urls` (`unguarded-http-client`).
 - New in `hs-utils-usage.yml`: `own-config-loader`. It fails a service that reads `CONFIG_PATH`, `config.json` or
   `/sandbox/config.json` itself. Use `config::load_layered_value()`: the image's `config.json` is always the base, and
   the overlay merges over it, never replaces it. `CONFIG_PATH` is the overlay's folder, so a script that sets it to a
