@@ -167,7 +167,7 @@ mod layering {
     ];
 
     const FOUNDATION: &[&str] =
-        &["src/config.rs", "src/telemetry.rs", "src/logging.rs", "src/genai.rs", "src/healthcheck.rs", "src/http_client.rs"];
+        &["src/config.rs", "src/telemetry.rs", "src/logging.rs", "src/genai.rs", "src/healthcheck.rs", "src/http_client.rs", "src/egress.rs"];
 
     fn never_depends_on(subject: &str, targets: &[&str]) {
         for t in targets {

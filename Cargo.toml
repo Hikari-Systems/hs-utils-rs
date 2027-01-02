@@ -47,6 +47,9 @@ pubsub-axum = ["pubsub", "dep:axum", "dep:tokio-stream"]
 # `dep:http` and `dep:http-body`: the response body is re-wrapped to count its bytes
 # when the far end sends no Content-Length (see http_client::send_with).
 http-client = ["dep:reqwest", "dep:http", "dep:http-body", "dep:bytes"]
+# `egress::EgressPolicy`: fetch a URL someone else supplied without reaching this service's own
+# network. Checks the URL, what its name resolves to, and every redirect.
+egress = ["http-client", "dep:tokio", "tokio/net"]
 web = ["dep:actix-web", "dep:actix-service", "dep:actix-http", "dep:futures-util"]
 # `middleware_axum::ApiKeyLayer`: the X-Api-Key check for axum services
 # (controllers, MCP servers), the twin of `middleware::ApiKey` under `web`.

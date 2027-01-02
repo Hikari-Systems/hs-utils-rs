@@ -42,6 +42,7 @@ including for versions before v0.47.0. Don't depend on a path or a branch in any
 | `lock` | `lock::LockManager`, in-process backend | |
 | `lock-postgres` | advisory locks on the session store's Postgres | `lock`, `web-login-postgres` |
 | `lock-redis` | `SET NX PX` leases on the session store's redis | `lock`, `web-login-redis` |
+| `egress` | `egress::EgressPolicy`: requests to a URL someone else supplied, held to public addresses | `http-client` |
 | `mcp-auth` | framework-free RFC 7591 dynamic-client-registration proxy | `http-client` |
 | `mcp-auth-actix` / `mcp-auth-axum` | the DCR proxy as an actix or axum handler | `mcp-auth` |
 | `mcp-resource-server` | OAuth 2.1 resource server for an MCP endpoint: JWT/JWKS, RFC 9728 metadata, Kratos user resolution, axum middleware | `mcp-auth-axum` |
@@ -242,6 +243,25 @@ Also: `level`, `metricsEnabled`, `metricsIntervalSecs`, `processMetrics`, `metri
   reporter measured one.
 - `telemetry::set_span_times(&span, start, end)` exports any span with the times you give it, for
   work this process learnt of afterwards, such as a job reported when it finished.
+
+### `egress` (feature `egress`)
+
+For a URL that came from a caller, a tenant's settings or a discovery document. `EgressPolicy::public_only()`
+refuses loopback, private, link-local (cloud metadata included), carrier-grade NAT, multicast and
+reserved addresses, in IPv4 and IPv6, and internal names.
+
+```rust,ignore
+let policy = EgressPolicy::public_only().allow_internal(&cfg.egress.allow_internal);
+let web = policy.client(reqwest::Client::builder().timeout(TIMEOUT), 5)?; // at most 5 redirects
+let resp = web.get(&req.url)?.send_traced_opaque().await?;
+let body = egress::read_capped(resp, 5 * 1024 * 1024).await?;
+```
+
+- The client checks the URL, every address its name resolves to, and every redirect, and connects only to
+  the addresses it checked. `egress::refusal_in(&err)` tells a refusal from a failed request.
+- `allow_internal` takes a comma-separated list of networks, addresses and host names, for a local
+  stack (`minio,172.16.0.0/12`). An entry it can't read opens nothing and is logged as an error.
+- For a client that isn't reqwest, use `policy.parse(url)` and then `policy.resolve(host, port)`.
 
 ### `middleware` and `server` (feature `web`, actix-web)
 

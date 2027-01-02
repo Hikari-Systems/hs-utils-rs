@@ -42,6 +42,8 @@ src/
                      metrics facade (count, up_down, register_gauges) the feature-gated modules call
   http_client.rs   — send() / SendTraced / TraceOptions: reqwest 0.12 in a client span (a level, a
                      recorded path), + traceparent with `otel`; client(): the crate's own client, with time limits
+  egress.rs        — feature `egress`: EgressPolicy (which addresses a URL someone else supplied may reach; the
+                     resolver and redirect policy that hold a client to it), GuardedClient, read_capped()
   graphql_otel.rs  — OtelExtension (async-graphql), re-exported by `otel` (otel-graphql) and `controller`
   otel/            — feature `otel`: init() (traces + metrics + per-layer filters, QuietLayer), propagation;
     metrics.rs       instruments, the gauge CATALOG, and the span → metrics layer
@@ -68,9 +70,14 @@ There is no CHANGELOG in this repo, so "the plan" goes in the section below — 
 
 ## Migrating consumers
 
-### Unreleased — a rule against hand-written config loaders
+### Unreleased — `egress`, and a rule against hand-written config loaders
 
-**The library is unchanged.** For a service that runs `opengrep/run.sh` in CI:
+New feature `egress`: `egress::EgressPolicy`, for fetching a URL someone else supplied. Nothing existing changes.
+A service with a guard of its own can replace it: `policy.client(builder, max_redirects)` covers the URL, DNS and
+redirects, `allow_internal` is the local-stack exception, and `refusal_in` finds a refusal in a reqwest error.
+Compare the ranges before you do: this one also refuses 6to4, Teredo and NAT64 forms of an internal address.
+
+For a service that runs `opengrep/run.sh` in CI:
 - New in `hs-utils-usage.yml`: `own-config-loader`. It fails a service that reads `CONFIG_PATH`, `config.json` or
   `/sandbox/config.json` itself. Use `config::load_layered_value()`: the image's `config.json` is always the base, and
   the overlay merges over it, never replaces it. `CONFIG_PATH` is the overlay's folder, so a script that sets it to a
@@ -892,7 +899,7 @@ crate's shape. Plain `cargo test` runs it locally; `.github/workflows/ci.yml` ru
   rmcp (resource server), the OpenTelemetry stack (otel/**, http_client), jsonwebtoken, hmac/sha2/hex.
   No in-process cache crates; the one exception, moka in `mcp_resource_server/kratos_resolver.rs`, is a
   known finding.
-- **Layering:** the foundation (config, telemetry, logging, genai, healthcheck, http_client) and the otel
+- **Layering:** the foundation (config, telemetry, logging, genai, healthcheck, http_client, egress) and the otel
   infrastructure never depend on a feature module; the MCP modules never depend on the controller kit;
   `config.rs` is a leaf. No cycles, except two named ones: the telemetry core (telemetry/genai/otel
   forward and back under `otel`) and apply <-> resource (a test-only edge back).

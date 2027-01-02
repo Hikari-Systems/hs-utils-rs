@@ -19,6 +19,9 @@ pub mod genai;
 #[cfg(feature = "http-client")]
 pub mod http_client;
 
+#[cfg(feature = "egress")]
+pub mod egress;
+
 #[cfg(feature = "otel")]
 pub mod otel;
 

@@ -56,7 +56,7 @@ jobs:
       - name: Feature sets on their own
         run: |
           set -e
-          for f in "otel,http-client" http-client web otel-actix otel-axum db pubsub lock-postgres \
+          for f in "otel,http-client" http-client egress web otel-actix otel-axum db pubsub lock-postgres \
                    web-login web-login-postgres web-login-redis mcp-resource-server mcp-session-store \
                    mcp-auth-actix mcp-auth-axum controller controller-payments avatar-hook consent-bridge \
                    healthcheck genai "genai,otel" web-axum; do
